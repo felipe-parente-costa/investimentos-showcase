@@ -15,9 +15,12 @@ Aplicação web **pessoal, single-user** que consolida investimentos de três fo
 B3 (extrato de Movimentação), Avenue (extrato CSV) e Binance (exports de trade/order
 history) — em um dashboard único: patrimônio consolidado em BRL, seções EUA e cripto
 em USD nativo, renda (dividendos/JCP/rendimentos), dividend yield 12m por posição e
-da carteira, TWR contra benchmarks (CDI, IBOV, S&P 500, BTC, IPCA+6 e Dólar+5), uma
-seção de risco completa (volatilidade, VaR/CVaR, drawdown, betas, concentração,
-correlação e um plano risco × retorno), CAPM e relatório mensal.
+da carteira, rentabilidade pela **TIR** (o que o dinheiro de fato rendeu) ao lado do
+TWR contra benchmarks (CDI, IBOV, S&P 500, BTC, IPCA+6 e Dólar+5) e de uma régua "os
+mesmos aportes no CDI", uma seção de risco completa (volatilidade, VaR/CVaR, drawdown,
+betas, concentração, correlação e um plano risco × retorno), CAPM, página por ativo,
+agenda e projeção de proventos, alocação-alvo com sugestão de aporte, alertas e
+relatórios por ano e por mês.
 
 A ideia central é **automatizar a vida do investidor**: você arrasta o extrato
 exportado da corretora/exchange e a plataforma calcula tudo sozinha — posições, preço
@@ -34,6 +37,7 @@ ajustes e correções auditáveis.
 | **Frontend** | React · TypeScript · Vite · Tailwind · Recharts |
 | **Banco** | SQLite (schema compatível com PostgreSQL) |
 | **Cotações** | COTAHIST/B3 (fechamento oficial) · yfinance · Binance REST · PTAX/Bacen · Tesouro Transparente |
+| **Proventos** | Suplemento público de proventos da B3 (anunciados) · razão próprio (projeção) |
 
 ## Screenshots (instância demo, dados sintéticos)
 
@@ -58,6 +62,22 @@ reporta captura de alta/baixa, batting average, retorno ativo, tracking error e
 information ratio contra IBOV e S&P 500.
 
 ![Risco](docs/screenshots/risco.png)
+
+**Página do ativo** — preço contra o preço médio com as compras e vendas marcadas,
+TIR e TWR do papel, proventos por ano e os lançamentos; abre de qualquer ticker na
+plataforma.
+
+![Ativo](docs/screenshots/ativo.png)
+
+**Proventos — o que já foi anunciado e o que vem:** agenda dos pagamentos anunciados à
+B3 (quantidade na data-com × valor por cota, líquido de imposto) e projeção de 12 meses
+pelo que cada ativo pagou nos últimos 12.
+
+![Proventos](docs/screenshots/proventos.png)
+
+| Alocação (metas e sugestão de aporte) | Alertas |
+|---|---|
+| ![Alocação](docs/screenshots/alocacao.png) | ![Alertas](docs/screenshots/alertas.png) |
 
 **Mercado — indicadores externos como contexto**, nunca como gatilho de compra/venda.
 
@@ -90,6 +110,33 @@ divergem muito quando os aportes são concentrados; a plataforma calcula os dois
 rotula honestamente (card de P&L = retorno simples; gráfico = TWR). O motor de TWR
 (`app/services/history.py`) quebra o período a cada aporte/retirada e colapsa custódias
 por ticker — o que torna transferências de custódia neutras no TWR por construção.
+
+**TIR no destaque, TWR para comparar, retorno simples por transparência.** O número
+de cabeçalho é a TIR anual (taxa única que leva cada aporte, na sua data, ao patrimônio
+de hoje): é o que o dinheiro rendeu. O TWR continua sendo a régua contra índices,
+porque ignora o tamanho da carteira — e por isso os dois se afastam quando a carteira
+cresce muito ao longo do caminho (`app/services/irr.py`). Ao lado, a mesma sequência de
+aportes aplicada no CDI responde "teria sido melhor deixar na renda fixa?". A variação
+do mês é de mercado (Dietz modificado, sem aportes); a do patrimônio aparece embaixo.
+
+**Proventos pela fonte oficial, projeção pelo próprio razão.** Os anunciados vêm do
+suplemento público da B3, lido uma vez ao dia (`app/services/b3_dividends.py`); um
+provento pago em parcelas mantém cada data de pagamento, e o que a B3 retira some no
+dia seguinte. A projeção de 12 meses reescala o que cada ativo pagou pela quantidade de
+hoje, sem contar desdobramento como aumento de posição. Só ativos da B3: não há agenda
+gratuita e confiável para os EUA, então a tela diz isso em vez de inventar.
+
+**Alocação-alvo que nunca sugere vender.** Metas por segmento (e, dentro dele, por
+ativo); o aporte digitado vai primeiro para o mais abaixo da meta, e quando vários estão
+abaixo todos terminam à mesma distância (`app/services/allocation.py`). Alertas de
+preço, de desvio da meta, de proventos e de problemas nos dados aparecem uma vez, como
+pop-up, quando a condição começa — e de novo só se ela parar e voltar.
+
+**Dados auditáveis contra a fonte oficial.** Fechamentos da B3 são conferíveis contra o
+COTAHIST anual; o desdobramento vale no dia em que o preço muda, não no dia em que a B3
+credita as cotas (senão a carteira mostra um −50% e um +100% que nunca aconteceram); a
+importação tem prévia que roda o código real numa transação descartada (SAVEPOINT); a
+Binance pode ser lida por API **somente leitura** — nunca permissão de negociar ou sacar.
 
 **Arquitetura de cotações em camadas.** Request paths nunca fazem fetch ao vivo: só o
 scheduler busca cotações (EUA/cripto/Tesouro a cada 5 min; B3 uma vez ao dia pelo
@@ -213,6 +260,8 @@ uv run uvicorn app.main:app --port 8001
 cd backend
 uv run python scripts/generate_demo_data.py --dry-run     # inspecionar
 uv run python scripts/generate_demo_data.py               # carregar via API
+#    (carrega também metas de alocação e regras de alerta fictícias;
+#    --planning-only refaz só essa parte numa demo existente)
 
 # 3. Frontend (proxy apontando para a demo)
 cd frontend
