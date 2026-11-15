@@ -290,13 +290,67 @@ def build_transactions(seed: int) -> list[dict]:
 # --------------------------------------------------------------------------
 
 
+# Planning layer: allocation targets, per-asset targets and alert rules.
+# Synthetic like the rest — round numbers chosen for the demo, sized from the
+# demo book itself at load time, never from any real account.
+DEMO_TARGETS = {"br_stocks": "0.20", "fii": "0.08", "rf": "0.33", "us": "0.34", "crypto": "0.05"}
+DEMO_ASSET_TARGET_BUCKET = "fii"  # equal weights across the FIIs held
+DEMO_DRIFT_PP = "5"  # alert when a segment drifts 5 points from its target
+# (ticker, direction, factor over the price at load time)
+DEMO_PRICE_RULES = (("NVDA", "above", "1.10"), ("RADL3", "below", "0.90"))
+
+
+def seed_planning(client) -> None:
+    """Load the planning layer through the API (any client with httpx's
+    get/put/post: an httpx.Client against a demo backend, or FastAPI's
+    TestClient in process)."""
+    def ok(resp, what: str):
+        if resp.status_code >= 400:
+            raise SystemExit(f"{what} -> {resp.status_code}: {resp.text[:200]}")
+        return resp.json()
+
+    allocation = ok(client.put("/portfolio/allocation/targets", json={"targets": DEMO_TARGETS}),
+                    "targets")
+    bucket = next(b for b in allocation["buckets"] if b["key"] == DEMO_ASSET_TARGET_BUCKET)
+    tickers = sorted(a["ticker"] for a in bucket.get("assets", []))
+    if tickers:
+        share = (Decimal(1) / len(tickers)).quantize(Decimal("0.0001"))
+        targets = {t: str(share) for t in tickers[:-1]}
+        targets[tickers[-1]] = str(Decimal(1) - share * (len(tickers) - 1))
+        ok(client.put("/portfolio/allocation/asset-targets",
+                      json={"bucket": DEMO_ASSET_TARGET_BUCKET, "targets": targets}),
+           "asset targets")
+    ok(client.put("/alerts/rules/allocation", json={"threshold_pp": DEMO_DRIFT_PP}), "drift rule")
+    prices = {p["ticker"]: p["quote_price"] for p in ok(client.get("/portfolio"), "portfolio")["positions"]
+              if p.get("quote_price")}
+    for ticker, direction, factor in DEMO_PRICE_RULES:
+        if ticker not in prices:
+            print(f"  skip price rule: {ticker} not priced in the demo book")
+            continue
+        threshold = (Decimal(str(prices[ticker])) * Decimal(factor)).quantize(Decimal("0.01"))
+        ok(client.post("/alerts/rules/price",
+                       json={"ticker": ticker, "direction": direction, "threshold": str(threshold)}),
+           f"price rule {ticker}")
+    ok(client.post("/alerts/evaluate", json={}), "evaluate alerts")
+    print(f"planning: {len(DEMO_TARGETS)} segment targets, {len(tickers)} asset targets "
+          f"in {DEMO_ASSET_TARGET_BUCKET}, drift {DEMO_DRIFT_PP} pp, "
+          f"{len(DEMO_PRICE_RULES)} price rules")
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--api-url", default="http://localhost:8001")
     parser.add_argument("--seed", type=int, default=42)
     parser.add_argument("--dry-run", action="store_true",
                         help="print a summary and a sample instead of POSTing")
+    parser.add_argument("--planning-only", action="store_true",
+                        help="only load targets and alert rules into an existing demo")
     args = parser.parse_args()
+
+    if args.planning_only:
+        with httpx.Client(base_url=args.api_url, timeout=60) as client:
+            seed_planning(client)
+        return
 
     txs = build_transactions(args.seed)
 
@@ -326,6 +380,7 @@ def main() -> None:
             else:
                 print(f"  FAILED {resp.status_code}: {t['date']} {t['ticker']} "
                       f"{t['operation']} -> {resp.text[:200]}")
+        seed_planning(client)
     print(f"loaded {ok}/{len(txs)} transactions into {args.api_url}")
 
 

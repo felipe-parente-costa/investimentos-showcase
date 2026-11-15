@@ -8,8 +8,10 @@ cost — at the price of enumerating what the UI can ask for.
 Two endpoints have a parameter space too large to enumerate (the returns
 chart toggles segments and benchmarks independently; the transactions list
 filters, sorts and paginates), so those are frozen as a superset and the
-static client filters them in the browser. Everything else is a small,
-closed list, written here.
+static client filters them in the browser. The allocation screen takes a
+typed contribution, which has no closed list either: the demo offers a few
+fixed amounts instead (ALLOCATION_CONTRIBUTIONS). Everything else is a
+small, closed list, written here — one asset page per ticker included.
 
 Usage (from backend/, with the demo database):
     APP_DATABASE_URL="sqlite:///$PWD/demo.db" \
@@ -44,6 +46,9 @@ RETURNS_PERIODS = ("1M", "3M", "6M", "YTD", "1A", "MAX")
 CORRELATION_PERIODS = ("3M", "6M", "1A", "MAX")
 CAPM_PERIODS = ("6M", "1A", "2A", "MAX")
 GRANULARITIES = ("daily", "weekly", "monthly")
+# Mirrors DEMO_CONTRIBUTIONS in frontend/src/pages/Alocacao.tsx (0 = no
+# contribution typed), formatted as the client sends them (toFixed(2)).
+ALLOCATION_CONTRIBUTIONS = ("0.00", "1000.00", "5000.00", "10000.00")
 SEGMENTS = "total,br,us,crypto,rf"
 BENCHMARKS = "cdi,ibov,sp500,btc,ipca6,dolar5"
 
@@ -57,14 +62,26 @@ def slug(path: str, query: str = "") -> str:
     return re.sub(r"[^A-Za-z0-9]+", "-", raw).strip("-") + ".json"
 
 
-def freeze(client: TestClient, path: str, query: str = "") -> None:
-    url = f"{path}?{query}" if query else path
-    response = client.get(url)
+def freeze(
+    client: TestClient, path: str, query: str = "", *, params: dict[str, str] | None = None
+) -> bool:
+    """`query` names the file (raw, as the static client sees it after
+    decoding). A value with spaces or "+" (Tesouro and CDB tickers) must
+    travel encoded, so it goes in `params` and the file name is built from
+    the raw values."""
+    if params is not None:
+        query = "&".join(f"{k}={v}" for k, v in params.items())
+        url = f"{path}?{query}"
+        response = client.get(path, params=params)
+    else:
+        url = f"{path}?{query}" if query else path
+        response = client.get(url)
     if response.status_code != 200:
         raise SystemExit(f"{url} answered {response.status_code}: {response.text[:200]}")
     target = OUT / slug(path, query)
     target.write_text(json.dumps(response.json(), ensure_ascii=False), encoding="utf-8")
     print(f"  {url}  ->  {target.name}")
+    return True
 
 
 def main() -> None:
@@ -75,8 +92,21 @@ def main() -> None:
     with TestClient(app) as client:
         print("singles")
         for path in ("/health", "/portfolio", "/portfolio/usdbrl-market", "/market",
-                     "/market/movers", "/reports/monthly"):
+                     "/market/movers", "/reports/monthly", "/reports/annual",
+                     "/portfolio/returns-summary", "/portfolio/income-calendar",
+                     "/portfolio/data-health", "/alerts", "/alerts/rules"):
             freeze(client, path)
+
+        print("allocation (the contributions Alocacao.tsx offers in the demo)")
+        for amount in ALLOCATION_CONTRIBUTIONS:
+            freeze(client, "/portfolio/allocation", f"contribution={amount}")
+
+        print("asset pages (every ticker the demo book ever held)")
+        tickers = sorted(
+            {t["ticker"] for t in client.get("/transactions?limit=100000&offset=0").json()["items"]}
+        )
+        for ticker in tickers:
+            freeze(client, "/portfolio/asset", params={"ticker": ticker})
 
         print("history and performance")
         for granularity in GRANULARITIES:

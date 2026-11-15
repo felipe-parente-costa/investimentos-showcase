@@ -12,7 +12,9 @@
 //   independently, which is 2^11 combinations per period and currency;
 // - the transactions list filters, sorts and pages over 371 rows.
 //
-// Everything else is a closed list and maps one to one.
+// The allocation screen's typed contribution is replaced in the demo by a few
+// fixed amounts the prerender freezes. Everything else is a closed list and
+// maps one to one.
 
 export const STATIC_DEMO = import.meta.env.VITE_STATIC_DEMO === 'true'
 
