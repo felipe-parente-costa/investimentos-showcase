@@ -194,11 +194,21 @@ def _get_treasury_quote(
     return _result(quote, stale=False)
 
 
+def brapi_headers() -> dict[str, str]:
+    """The brapi token as a Bearer header, never as ``?token=`` in the URL.
+
+    httpx puts the full request URL in every error it raises, and those
+    errors end up in the journal, in QuoteFetchError messages and in what
+    the API reports back. A query-string token was printed that way. brapi
+    accepts the same token in ``Authorization`` (checked live: no header
+    401, right token 200, wrong token 401)."""
+    if not settings.brapi_token:
+        return {}
+    return {"Authorization": f"Bearer {settings.brapi_token}"}
+
+
 def fetch_brapi(ticker: str) -> FetchedQuote:
-    params: dict[str, str] = {}
-    if settings.brapi_token:
-        params["token"] = settings.brapi_token
-    data = _get_json(f"https://brapi.dev/api/quote/{ticker}", params=params)
+    data = _get_json(f"https://brapi.dev/api/quote/{ticker}", headers=brapi_headers())
     results = data.get("results") or []
     price = results[0].get("regularMarketPrice") if results else None
     if price is None:
@@ -472,9 +482,13 @@ def _as_decimal(value: object) -> Decimal:
     return Decimal(str(value))
 
 
-def _get_json(url: str, params: dict[str, str] | None = None) -> dict:
+def _get_json(
+    url: str,
+    params: dict[str, str] | None = None,
+    headers: dict[str, str] | None = None,
+) -> dict:
     try:
-        response = httpx.get(url, params=params, timeout=HTTP_TIMEOUT)
+        response = httpx.get(url, params=params, headers=headers, timeout=HTTP_TIMEOUT)
         response.raise_for_status()
         return json.loads(response.text, parse_float=Decimal)
     except (httpx.HTTPError, json.JSONDecodeError) as exc:

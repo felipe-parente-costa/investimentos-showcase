@@ -75,7 +75,7 @@ export default function PatrimonyChart() {
 
   return (
     <div className="rounded-xl border border-slate-800 bg-slate-900 p-6">
-      <div className="mb-4 flex items-center justify-between">
+      <div className="mb-4 flex flex-wrap items-center justify-between gap-2">
         <p className="text-section">Evolução patrimonial</p>
         <div className="flex gap-1">
           {PERIOD_OPTIONS.map((option) => (

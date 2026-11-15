@@ -1,4 +1,5 @@
 import { STATIC_DEMO } from '../api/staticDemo'
+import TickerLink from '../components/TickerLink'
 import { useCallback, useEffect, useState } from 'react'
 import {
   CartesianGrid,
@@ -17,6 +18,7 @@ import {
   type SnapshotSummary,
 } from '../api/client'
 import AllocationDonut, { type DonutSlice } from '../components/AllocationDonut'
+import AnnualReports from '../components/AnnualReports'
 import {
   ASSET_CLASS_LABELS,
   formatMoney,
@@ -107,7 +109,66 @@ function dictToSlices(
   }))
 }
 
+// Os anos passados se leem inteiros (relatório anual, calculado na hora);
+// os meses recentes continuam como fotos congeladas de fim de mês. A aba
+// escolhida é lembrada neste navegador.
+type ReportView = 'anual' | 'mensal'
+const VIEW_KEY = 'lastro-relatorios-aba'
+
+function storedView(): ReportView {
+  try {
+    return window.localStorage.getItem(VIEW_KEY) === 'mensal' ? 'mensal' : 'anual'
+  } catch {
+    return 'anual'
+  }
+}
+
 export default function Relatorios() {
+  const [view, setViewState] = useState<ReportView>(storedView)
+
+  function setView(next: ReportView) {
+    setViewState(next)
+    try {
+      window.localStorage.setItem(VIEW_KEY, next)
+    } catch {
+      // sem armazenamento: a aba só não é lembrada
+    }
+  }
+
+  return (
+    <main className="mx-auto max-w-6xl space-y-6 p-4 sm:p-6">
+      <div>
+        <h2 className="font-display text-lg font-semibold">Relatórios</h2>
+        <div role="tablist" className="mt-3 flex gap-x-1 border-b border-slate-800">
+          {(
+            [
+              ['anual', 'Por ano'],
+              ['mensal', 'Por mês'],
+            ] as [ReportView, string][]
+          ).map(([value, label]) => (
+            <button
+              key={value}
+              type="button"
+              role="tab"
+              aria-selected={view === value}
+              onClick={() => setView(value)}
+              className={`-mb-px border-b-2 px-3 py-2 text-sm transition-colors ${
+                view === value
+                  ? 'border-sky-500 text-slate-100'
+                  : 'border-transparent text-slate-400 hover:text-slate-200'
+              }`}
+            >
+              {label}
+            </button>
+          ))}
+        </div>
+      </div>
+      {view === 'anual' ? <AnnualReports /> : <MonthlyReports />}
+    </main>
+  )
+}
+
+function MonthlyReports() {
   const [items, setItems] = useState<SnapshotSummary[]>([])
   const [selected, setSelected] = useState<string | null>(null)
   const [detail, setDetail] = useState<SnapshotDetail | null>(null)
@@ -161,10 +222,10 @@ export default function Relatorios() {
   const evolutionScale = niceScale(evolution.map((e) => e.total))
 
   return (
-    <main className="mx-auto max-w-6xl space-y-6 p-6">
+    <div className="space-y-6">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
-          <h2 className="font-display text-lg font-semibold">Relatórios mensais</h2>
+          <p className="text-section">Fotos de fim de mês</p>
           <p className="mt-1 text-sm text-slate-400">
             Snapshots congelados da carteira no fim de cada mês.
           </p>
@@ -342,7 +403,9 @@ export default function Relatorios() {
                       key={`${p.ticker}-${p.custody ?? ''}`}
                       className="border-b border-slate-800/60 last:border-b-0"
                     >
-                      <td className="px-4 py-2 font-medium">{p.ticker}</td>
+                      <td className="px-4 py-2">
+                        <TickerLink ticker={p.ticker} />
+                      </td>
                       <td className="px-4 py-2 text-slate-300">
                         {ASSET_CLASS_LABELS[p.asset_class] ?? p.asset_class}
                       </td>
@@ -377,7 +440,7 @@ export default function Relatorios() {
           </div>
         </div>
       )}
-    </main>
+    </div>
   )
 }
 

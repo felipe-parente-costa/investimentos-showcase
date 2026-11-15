@@ -50,6 +50,18 @@ def resolve_asset_class(ticker: str, default: AssetClass) -> AssetClass:
     return ASSET_CLASS_OVERRIDES.get(ticker, default)
 
 
+def normalize_institution(raw: str | None) -> str | None:
+    """One broker, one name. The B3 export spells the same participant with
+    and without a trailing period ("... CCTVM S/A" on most rows, "...S/A." on
+    a few), which split it into two brokers in every allocation
+    and concentration figure. Applied at read time, at the same single
+    point as the asset-class override; imported rows stay as the source
+    wrote them."""
+    if raw is None:
+        return None
+    return raw.strip().rstrip(".").rstrip() or None
+
+
 class TransactionLike(Protocol):
     date: object
     ticker: str
@@ -134,6 +146,15 @@ def _intraday_rank(tx: TransactionLike) -> int:
         return 1
     if tx.operation in (Operation.transfer, Operation.split) and tx.quantity < 0:
         return 1
+    # A transfer-in that declares its own price arrives carrying that
+    # average — the second half of "leave at zero cost, come back at the
+    # real cost" (ticker conversions). It has to follow the day's exit:
+    # processed first, it would blend with the shares about to leave and
+    # the position would keep half the declared average. Dated on two
+    # consecutive days instead, the pair left both tickers worth zero for a
+    # day.
+    if tx.operation is Operation.transfer and tx.quantity > 0 and tx.unit_price:
+        return 2
     # A custody move reads the origin's current average, so it must run after
     # same-day buys/sells that shape that average.
     if tx.operation is Operation.custody_transfer:
@@ -188,7 +209,7 @@ def compute_positions(transactions: Iterable[TransactionLike]) -> PortfolioResul
             result.positions[key] = position
         if tx.asset_name:
             position.asset_name = tx.asset_name
-        institution = getattr(tx, "institution", None)
+        institution = normalize_institution(getattr(tx, "institution", None))
         if institution:
             position.institution = institution
         indexer = getattr(tx, "indexer", None)

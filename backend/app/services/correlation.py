@@ -12,14 +12,14 @@ are excluded (reported as warnings).
 """
 
 from dataclasses import dataclass, field
-from datetime import date, datetime, timedelta, timezone
+from datetime import date, timedelta
 
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.models.enums import AssetClass, Market
 from app.models.transaction import Transaction
-from app.services.history import _cached_closes
+from app.services.history import _cached_closes, today_sp
 from app.services.portfolio import compute_positions
 
 MIN_OVERLAP = 5  # minimum shared daily returns to report a coefficient
@@ -52,7 +52,7 @@ def build_correlation(
         return result
 
     positions = compute_positions(transactions).positions
-    end = datetime.now(timezone.utc).date()
+    end = today_sp()
     start = _window_start(period, end)
 
     returns: dict[str, dict[date, float]] = {}

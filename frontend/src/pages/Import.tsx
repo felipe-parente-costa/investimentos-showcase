@@ -2,11 +2,13 @@ import { STATIC_DEMO } from '../api/staticDemo'
 import { useMemo, useRef, useState } from 'react'
 import {
   importFile,
+  syncBinanceApi,
   type ImportResult,
   type ImportSource,
   type ImportWarning,
   type SkippedRow,
 } from '../api/client'
+import LedgerFreshnessCard from '../components/LedgerFreshnessCard'
 
 interface SourceDef {
   key: ImportSource
@@ -25,6 +27,11 @@ const SOURCES: SourceDef[] = [
     description: 'Movimentação (Área do Investidor)',
     accept: '.xlsx',
     extensions: ['.xlsx'],
+    help:
+      'Exporte a Movimentação do período SEM filtro de tipo. O arquivo ' +
+      'completo traz as linhas de Empréstimo e Reembolso junto das ' +
+      'operações, e a plataforma separa cada uma sozinha. Reimportar não ' +
+      'duplica; exports mais novos estendem a linha do tempo.',
   },
   {
     key: 'avenue',
@@ -36,21 +43,13 @@ const SOURCES: SourceDef[] = [
   {
     key: 'binance',
     label: 'Binance',
-    description: 'Spot Trade/Order History',
-    accept: '.xlsx',
-    extensions: ['.xlsx'],
-  },
-  {
-    key: 'lending-events',
-    label: 'B3 — Empréstimos',
-    description: 'Eventos de empréstimo + reembolsos',
+    description: 'API ou Spot Trade/Order History',
     accept: '.xlsx',
     extensions: ['.xlsx'],
     help:
-      '⚠ Na B3, o filtro "Empréstimos" NÃO retorna as linhas de Empréstimo: ' +
-      'exporte com o filtro "Outros" (eventos) e "Reembolso e Empréstimos" ' +
-      '(renda). Reimportar não duplica; exports mais novos estendem a linha ' +
-      'do tempo.',
+      'A Binance é lida pela API (chave só de leitura) todo dia às 07:30: ' +
+      'negociações, Convert, "Comprar cripto" e envios para a carteira fria. ' +
+      'Não é preciso exportar; o arquivo continua aceito e nada entra duas vezes.',
   },
 ]
 
@@ -100,6 +99,7 @@ export default function Import({ onGoToDashboard }: Props) {
   const [sourceKey, setSourceKey] = useState<ImportSource>('cei')
   const [file, setFile] = useState<File | null>(null)
   const [status, setStatus] = useState<'idle' | 'loading' | 'done' | 'error'>('idle')
+  const [running, setRunning] = useState<'preview' | 'import' | null>(null)
   const [result, setResult] = useState<ImportResult | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [dragOver, setDragOver] = useState(false)
@@ -131,6 +131,8 @@ export default function Import({ onGoToDashboard }: Props) {
     })
   }
 
+  const [importsDone, setImportsDone] = useState(0)
+
   function chooseSource(key: ImportSource) {
     setSourceKey(key)
     // A file picked for another source may have the wrong extension.
@@ -160,13 +162,34 @@ export default function Import({ onGoToDashboard }: Props) {
     acceptFile(event.dataTransfer.files[0] ?? null)
   }
 
-  async function submit() {
-    if (!file) return
+  async function syncApi(preview: boolean) {
     setStatus('loading')
+    setRunning(preview ? 'preview' : 'import')
     setError(null)
     try {
-      const imported = await importFile(sourceKey, file)
+      const synced = await syncBinanceApi(preview)
+      setResult(synced)
+      if (!preview) setImportsDone((n) => n + 1)
+      setWarningsDismissed(false)
+      setExpandedTickers(new Set())
+      setStatus('done')
+    } catch (exc) {
+      setError(exc instanceof Error ? exc.message : 'Falha ao ler a Binance.')
+      setStatus('error')
+    } finally {
+      setRunning(null)
+    }
+  }
+
+  async function submit(preview: boolean) {
+    if (!file) return
+    setStatus('loading')
+    setRunning(preview ? 'preview' : 'import')
+    setError(null)
+    try {
+      const imported = await importFile(sourceKey, file, preview)
       setResult(imported)
+      if (!preview) setImportsDone((n) => n + 1)
       setWarningsDismissed(false)
       setExpandedTickers(
         imported.warnings.length <= EXPAND_ALL_THRESHOLD
@@ -177,8 +200,12 @@ export default function Import({ onGoToDashboard }: Props) {
     } catch (exc) {
       setError(exc instanceof Error ? exc.message : 'Falha ao importar.')
       setStatus('error')
+    } finally {
+      setRunning(null)
     }
   }
+
+  const previewed = result?.preview === true
 
   // The published showcase is a frozen copy with no backend, so there is
   // nothing to import into. The screen still describes what the real
@@ -219,6 +246,8 @@ export default function Import({ onGoToDashboard }: Props) {
         </p>
       </div>
 
+      <LedgerFreshnessCard reloadKey={importsDone} />
+
       <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
         {SOURCES.map((option) => (
           <button
@@ -243,6 +272,33 @@ export default function Import({ onGoToDashboard }: Props) {
       {source.help && (
         <div className="rounded-xl border border-amber-700 bg-amber-950/40 p-3 text-xs text-amber-200">
           {source.help}
+        </div>
+      )}
+
+      {sourceKey === 'binance' && (
+        <div className="flex flex-wrap items-center gap-3 rounded-xl border border-slate-800 bg-slate-900 p-4">
+          <div className="min-w-0 flex-1">
+            <p className="text-sm font-medium">Ler pela API agora</p>
+            <p className="text-xs text-slate-500">
+              O mesmo que a leitura diária faz. A prévia mostra o que entraria, sem gravar.
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={() => syncApi(true)}
+            disabled={status === 'loading'}
+            className="rounded-lg border border-slate-700 px-3 py-1.5 text-sm text-slate-300 hover:bg-slate-800 disabled:opacity-50"
+          >
+            {running === 'preview' ? 'Lendo…' : 'Pré-visualizar'}
+          </button>
+          <button
+            type="button"
+            onClick={() => syncApi(false)}
+            disabled={status === 'loading'}
+            className="rounded-lg bg-sky-600 px-3 py-1.5 text-sm font-medium text-inkbrass hover:bg-sky-500 disabled:opacity-50"
+          >
+            {running === 'import' ? 'Sincronizando…' : 'Sincronizar'}
+          </button>
         </div>
       )}
 
@@ -302,25 +358,48 @@ export default function Import({ onGoToDashboard }: Props) {
         </div>
       )}
 
-      <div className="flex items-center gap-3">
+      {/* A prévia roda o mesmo caminho da importação e desfaz tudo: o
+          número que ela mostra é o que a importação de verdade faria. */}
+      <div className="flex flex-wrap items-center gap-3">
         <button
           type="button"
-          onClick={submit}
+          onClick={() => submit(true)}
           disabled={!file || status === 'loading'}
+          className="rounded-lg border border-slate-700 px-4 py-1.5 text-sm text-slate-300 hover:bg-slate-800 disabled:opacity-50"
+        >
+          {running === 'preview' ? 'Conferindo…' : 'Pré-visualizar'}
+        </button>
+        <button
+          type="button"
+          onClick={() => submit(false)}
+          disabled={!file || status === 'loading' || (result != null && !previewed)}
           className="rounded-lg bg-sky-600 px-4 py-1.5 text-sm font-medium text-inkbrass hover:bg-sky-500 disabled:opacity-50"
         >
-          {status === 'loading' ? 'Importando…' : 'Importar'}
+          {running === 'import' ? 'Importando…' : previewed ? 'Confirmar importação' : 'Importar'}
         </button>
+        <p className="text-xs text-slate-500">
+          A prévia mostra o que entraria, sem gravar nada.
+        </p>
       </div>
 
       {result && (
-        <div className="space-y-4 rounded-xl border border-slate-800 bg-slate-900 p-5">
-          <div className="grid grid-cols-4 gap-4 text-center">
+        <div
+          className={`space-y-4 rounded-xl border bg-slate-900 p-5 ${
+            previewed ? 'border-dashed border-slate-600' : 'border-slate-800'
+          }`}
+        >
+          {previewed && (
+            <p className="text-sm text-slate-300">
+              <span className="font-semibold">Prévia — nada foi gravado.</span> É isto que a
+              importação faria.
+            </p>
+          )}
+          <div className="grid grid-cols-2 gap-4 text-center sm:grid-cols-4">
             <div>
               <p className="text-2xl font-semibold tabular-nums text-green-400">
                 {result.imported}
               </p>
-              <p className="text-xs text-slate-400">importadas</p>
+              <p className="text-xs text-slate-400">{previewed ? 'seriam importadas' : 'importadas'}</p>
             </div>
             <div>
               <p className="text-2xl font-semibold tabular-nums text-slate-300">
@@ -443,6 +522,7 @@ export default function Import({ onGoToDashboard }: Props) {
             </div>
           )}
 
+          {!previewed && (
           <div className="flex items-center gap-3 border-t border-slate-800 pt-3">
             <button
               type="button"
@@ -455,6 +535,7 @@ export default function Import({ onGoToDashboard }: Props) {
               O dashboard recalcula as posições automaticamente.
             </p>
           </div>
+          )}
         </div>
       )}
     </main>

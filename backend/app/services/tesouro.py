@@ -3,15 +3,17 @@
 Only Tesouro Direto bonds are marked to market. CDB/LCI/LCA and other
 private fixed income have no public reference price and stay at cost.
 
-Price source, in order of preference:
-1. Official Tesouro Transparente CSV (free, authoritative). The endpoint
-   returns 403 to non-browser clients, so we send a browser User-Agent.
-   We use ``PU Base Manhã`` (the investor's sell/redemption price) as the
-   mark-to-market unit price, refreshed once per business day.
-2. brapi.dev /api/v2/treasury (fallback). Wired but currently gated behind
-   a paid plan; on the free token it returns 403 and the fallback is a
-   no-op. Its parser is based on brapi's published v2 treasury schema and
-   is exercised only by tests (no live paid access to verify against).
+Price source: the official Tesouro Transparente CSV (free, authoritative).
+The endpoint returns 403 to non-browser clients, so we send a browser
+User-Agent. We use ``PU Base Manhã`` (the investor's sell/redemption price)
+as the mark-to-market unit price, refreshed once per business day.
+
+There is no second source. brapi's /api/v2/treasury was wired as a fallback,
+but it belongs to a paid plan: on the free token every call answered 403, so
+it never priced a bond (no quote in the database ever came from it) and only
+added a failed request and a second error to each CSV outage. The Lastro uses
+free sources only; when the CSV is unreachable the caller keeps the last
+stored price, which is what the dead fallback ended up doing anyway.
 
 The whole CSV is parsed once per day into an in-process table so pricing
 every held bond triggers a single download.
@@ -19,7 +21,6 @@ every held bond triggers a single download.
 
 import csv
 import io
-import json
 import re
 from dataclasses import dataclass
 from datetime import date, datetime, timezone
@@ -27,8 +28,6 @@ from decimal import Decimal
 from threading import Lock
 
 import httpx
-
-from app.core.config import settings
 
 CSV_URL = (
     "https://www.tesourotransparente.gov.br/ckan/dataset/"
@@ -72,32 +71,12 @@ def parse_bond_ticker(ticker: str) -> BondKey | None:
 
 
 def fetch_treasury_price(key: BondKey, *, today: date | None = None) -> TreasuryPrice | None:
-    """Most recent PU for a bond, official CSV first then brapi fallback.
+    """Most recent PU for a bond from the official CSV.
 
-    Returns None when the bond is recognized but absent from every reachable
-    source (caller values it at cost). Raises TreasuryError only when no
-    source could be reached at all.
+    Returns None when the bond is recognized but absent from the CSV (caller
+    values it at cost). Raises TreasuryError when the CSV cannot be reached.
     """
-    csv_error: TreasuryError | None = None
-    try:
-        price = _table(today).get(key)
-        if price is not None:
-            return price
-    except TreasuryError as exc:
-        csv_error = exc
-
-    # CSV unreachable, or bond not found in it: try the brapi fallback.
-    try:
-        price = _fetch_brapi_treasury(key)
-        if price is not None:
-            return price
-    except TreasuryError as brapi_error:
-        if csv_error is not None:
-            raise TreasuryError(f"{csv_error}; {brapi_error}") from brapi_error
-
-    if csv_error is not None:
-        raise csv_error
-    return None  # recognized type, no matching bond in any source
+    return _table(today).get(key)
 
 
 # --- Official CSV --------------------------------------------------------
@@ -231,55 +210,3 @@ def parse_csv(text: str) -> dict[BondKey, TreasuryPrice]:
 def _ptbr_decimal(raw: str) -> Decimal:
     # "3.737,41" -> "3737.41"; "930,97" -> "930.97".
     return Decimal(raw.strip().replace(".", "").replace(",", "."))
-
-
-# --- brapi fallback (wired, inactive on the free plan) -------------------
-
-
-def _fetch_brapi_treasury(key: BondKey) -> TreasuryPrice | None:
-    tipo, year = key
-    name = f"{tipo} {year}"
-    params: dict[str, str] = {}
-    if settings.brapi_token:
-        params["token"] = settings.brapi_token
-    try:
-        response = httpx.get(
-            BRAPI_TREASURY_URL,
-            params=params,
-            headers={"User-Agent": BROWSER_UA},
-            timeout=HTTP_TIMEOUT,
-        )
-        response.raise_for_status()
-        payload = json.loads(response.text, parse_float=Decimal)
-    except (httpx.HTTPError, json.JSONDecodeError) as exc:
-        raise TreasuryError(f"brapi treasury unavailable: {exc}") from exc
-
-    items = payload.get("treasury") if isinstance(payload, dict) else payload
-    if not isinstance(items, list):
-        raise TreasuryError("brapi treasury: unexpected payload shape")
-    for item in items:
-        if str(item.get("name", "")).strip() != name:
-            continue
-        # sellPrice = redemption (PU Venda), matching our PU Base choice.
-        raw = item.get("sellPrice", item.get("unitPrice"))
-        if raw is None:
-            return None
-        return TreasuryPrice(
-            pu=_as_decimal(raw),
-            reference_date=_brapi_date(item.get("updatedAt")),
-            source="brapi_treasury",
-        )
-    return None
-
-
-def _brapi_date(value: object) -> date:
-    if value:
-        try:
-            return date.fromisoformat(str(value)[:10])
-        except ValueError:
-            pass
-    return datetime.now(timezone.utc).date()
-
-
-def _as_decimal(value: object) -> Decimal:
-    return value if isinstance(value, Decimal) else Decimal(str(value))

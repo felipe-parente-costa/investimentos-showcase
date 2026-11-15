@@ -101,7 +101,26 @@ export class ApiError extends Error {
   }
 }
 
-async function request<T>(
+// Identical GETs already in flight share one request: two components on
+// the same screen asking for the same thing (the Dashboard's cards and its
+// patrimony chart both read /portfolio/history?granularity=monthly) cost
+// the backend one computation, not two. Nothing is kept after the answer
+// lands, so no caller ever sees data older than its own request.
+const inFlight = new Map<string, Promise<unknown>>()
+
+function request<T>(
+  path: string,
+  options?: { method?: string; body?: unknown },
+): Promise<T> {
+  if (options !== undefined) return send<T>(path, options)
+  const pending = inFlight.get(path)
+  if (pending) return pending as Promise<T>
+  const started = send<T>(path).finally(() => inFlight.delete(path))
+  inFlight.set(path, started)
+  return started
+}
+
+async function send<T>(
   path: string,
   options?: { method?: string; body?: unknown },
 ): Promise<T> {
@@ -131,6 +150,43 @@ async function request<T>(
 
 export function getHealth(): Promise<HealthResponse> {
   return request<HealthResponse>('/health')
+}
+
+export interface BackupFileInfo {
+  filename: string
+  saved_at: string
+}
+
+export interface BackupStatus {
+  latest: BackupFileInfo | null
+  mirror_configured: boolean
+  mirror_latest: BackupFileInfo | null
+  warnings: string[]
+}
+
+export function getBackupStatus(): Promise<BackupStatus> {
+  return request<BackupStatus>('/admin/backup/status')
+}
+
+export interface SourceFreshness {
+  source: Source
+  label: string
+  last_import_at: string | null
+  // true = sem registro de upload ainda; a data vem do created_at mais novo.
+  last_import_inferred: boolean
+  covers_until: string | null
+  last_transaction_date: string | null
+  transactions: number
+  stale: boolean
+}
+
+export interface LedgerFreshness {
+  sources: SourceFreshness[]
+  warnings: string[]
+}
+
+export function getLedgerFreshness(): Promise<LedgerFreshness> {
+  return request<LedgerFreshness>('/imports/freshness')
 }
 
 export type Operation =
@@ -220,6 +276,16 @@ export function getTransactions(params: TransactionQuery): Promise<TransactionLi
   return request<TransactionList>(`/transactions?${search}`)
 }
 
+// Same filters as the list, unpaged; the browser downloads it.
+export function transactionsCsvUrl(params: Omit<TransactionQuery, 'limit' | 'offset'>): string {
+  const query = new URLSearchParams()
+  for (const [key, value] of Object.entries(params)) {
+    if (value !== undefined && value !== '') query.set(key, String(value))
+  }
+  const suffix = query.toString()
+  return `${BASE_URL}/transactions/export.csv${suffix ? `?${suffix}` : ''}`
+}
+
 export function createTransaction(input: TransactionInput): Promise<Transaction> {
   return request<Transaction>('/transactions', { method: 'POST', body: input })
 }
@@ -260,21 +326,35 @@ export interface ImportResult {
   duplicates: number
   skipped: SkippedRow[]
   warnings: ImportWarning[]
-  // Only for source 'lending-events': reference rows added to the
-  // lending_events table vs already known (timeline-extension idempotency).
+  // Lending reference rows added to the lending_events table vs already
+  // known (timeline-extension idempotency). The B3 import fills these from
+  // the same unfiltered export that carries the transactions.
   events_added?: number
   events_known?: number
+  // Present and true on a preview: the real import path ran and everything
+  // it did was rolled back.
+  preview?: boolean
+}
+
+// Reads the Binance account through the read-only API key (the same
+// importer as the files, so nothing comes in twice).
+export function syncBinanceApi(preview: boolean): Promise<ImportResult> {
+  return request<ImportResult>(`/imports/binance-api${preview ? '?preview=true' : ''}`, {
+    method: 'POST',
+    body: {},
+  })
 }
 
 export async function importFile(
   source: ImportSource,
   file: File,
+  preview = false,
 ): Promise<ImportResult> {
   // Multipart upload: let the browser set the Content-Type boundary, so
   // this bypasses the JSON request() helper.
   const form = new FormData()
   form.append('file', file)
-  const response = await fetch(`${BASE_URL}/imports/${source}`, {
+  const response = await fetch(`${BASE_URL}/imports/${source}${preview ? '?preview=true' : ''}`, {
     method: 'POST',
     body: form,
   })
@@ -432,6 +512,289 @@ export interface ContributionMonth {
 
 export interface ContributionsResponse {
   months: ContributionMonth[]
+}
+
+// Whole-portfolio return three ways (fractions, not ×100): money-weighted
+// (TIR), time-weighted (TWR) and the gain in BRL over net contributions.
+export interface ReturnWindow {
+  key: 'max' | '12m' | 'month'
+  start: string
+  end: string
+  twr_pct: number
+  twr_annual_pct: number | null
+  irr_annual_pct: number | null
+  gain_brl: string
+  net_contributions_brl: string
+  // Os mesmos aportes e saídas, nas mesmas datas, no CDI: o patrimônio que
+  // seria hoje e a TIR dessa carteira. Ausente quando o CDI não cobre.
+  cdi_value_brl?: string | null
+  cdi_irr_annual_pct?: number | null
+  // Ganho sobre o capital em média investido (Dietz modificado).
+  dietz_pct?: number | null
+}
+
+// One asset end to end. Amounts are in the asset's currency unless the
+// field ends in _brl; `returns` (TWR, TIR, gain) is in BRL, FX included.
+export interface AssetPoint {
+  date: string
+  close: string | null
+  average_price: string | null
+  quantity: string
+  value_brl: string
+}
+
+// A day the quantity held really changed through a priced buy or sell, on
+// today's share basis (prices before a split already divided by its ratio).
+export interface AssetTrade {
+  date: string
+  side: 'buy' | 'sell'
+  quantity: string
+  price: string
+}
+
+export interface AssetSplit {
+  date: string
+  ratio: string
+}
+
+export interface AssetDetail {
+  ticker: string
+  asset_name: string | null
+  asset_class: AssetClass
+  market: Market
+  currency: string
+  institution: string | null
+  sector: string | null
+  is_open: boolean
+  first_date: string
+  last_held: string | null
+  quantity: string
+  average_price: string
+  total_cost: string
+  realized_pnl: string
+  income_total: string
+  income_12m: string
+  quote_price: string | null
+  quote_date: string | null
+  market_value: string | null
+  unrealized_pnl: string | null
+  unrealized_pct: string | null
+  dy_12m_pct: string | null
+  yield_on_cost_pct: string | null
+  value_brl: string
+  weight_pct: string | null
+  returns: ReturnWindow | null
+  price_adjusted_by_source: boolean
+  points: AssetPoint[]
+  trades: AssetTrade[]
+  splits: AssetSplit[]
+  transactions: Transaction[]
+}
+
+export function getAsset(ticker: string): Promise<AssetDetail> {
+  return request<AssetDetail>(`/portfolio/asset?ticker=${encodeURIComponent(ticker)}`)
+}
+
+// Income declared and still to be paid (B3), and the next twelve months
+// projected from the ledger's own last twelve. All net of tax.
+export interface AnnouncedPayment {
+  ticker: string
+  kind: 'dividend' | 'jcp' | 'yield' | 'other'
+  record_date: string
+  payment_date: string | null
+  quantity: string
+  rate: string
+  gross_brl: string
+  net_brl: string
+}
+
+export interface AssetIncome {
+  ticker: string
+  asset_class: AssetClass
+  market: Market
+  currency: string
+  quantity: string
+  received_12m: string
+  projected_12m: string
+  projected_12m_brl: string
+  yield_on_cost_pct: string | null
+  partial_history: boolean
+}
+
+export interface IncomeCalendar {
+  as_of: string
+  events_read_at: string | null
+  usd_brl_rate: string | null
+  announced_total_brl: string
+  received_12m_brl: string
+  projected_12m_brl: string
+  announced: AnnouncedPayment[]
+  months: { month: string; announced_brl: string; projected_brl: string }[]
+  assets: AssetIncome[]
+  warnings: string[]
+}
+
+// Five allocation buckets against the user's targets; every _pct is a
+// fraction 0-1. A contribution is split by contribution only (no sales).
+export interface AllocationAsset {
+  ticker: string
+  value_brl: string
+  price_brl: string | null
+  share_pct: string | null
+  target_pct: string | null
+  deviation_pct: string | null
+  contribution_brl: string | null
+  share_after_pct: string | null
+}
+
+export interface AllocationBucket {
+  key: string
+  label: string
+  value_brl: string
+  weight_pct: string | null
+  target_pct: string | null
+  deviation_pct: string | null
+  deviation_brl: string | null
+  contribution_brl: string
+  weight_after_pct: string | null
+  deviation_after_pct: string | null
+  has_asset_targets: boolean
+  assets: AllocationAsset[]
+}
+
+export interface AllocationResponse {
+  total_brl: string
+  contribution_brl: string
+  has_targets: boolean
+  targets_updated_at: string | null
+  buckets: AllocationBucket[]
+  warnings: string[]
+}
+
+export function getAllocation(contribution = 0): Promise<AllocationResponse> {
+  return request<AllocationResponse>(
+    `/portfolio/allocation?contribution=${contribution.toFixed(2)}`,
+  )
+}
+
+// bucket -> fraction 0-1 as a decimal string; empty clears the targets.
+export function putAllocationTargets(
+  targets: Record<string, string>,
+): Promise<AllocationResponse> {
+  return request<AllocationResponse>('/portfolio/allocation/targets', {
+    method: 'PUT',
+    body: { targets },
+  })
+}
+
+// Data health: the engine's and operational warnings, grouped and in
+// Portuguese. severity "warning" needs action; "info" is known and accepted.
+export interface HealthIssue {
+  key: string
+  severity: 'warning' | 'info'
+  title: string
+  explanation: string
+  items: string[]
+}
+
+export interface DataHealth {
+  warnings: number
+  issues: HealthIssue[]
+}
+
+export function getDataHealth(): Promise<DataHealth> {
+  return request<DataHealth>('/portfolio/data-health')
+}
+
+// Alerts: fired once when a condition starts; shown as pop-ups until seen.
+export interface Alert {
+  id: number
+  kind: 'price' | 'allocation' | 'dividend' | 'operational'
+  severity: 'info' | 'warning'
+  title: string
+  message: string
+  link: string | null
+  created_at: string
+  seen_at: string | null
+}
+
+export interface AlertsResponse {
+  unread: number
+  items: Alert[]
+}
+
+export interface PriceRule {
+  id: number
+  ticker: string
+  direction: 'above' | 'below'
+  threshold: string
+  currency: string | null
+  current_price: string | null
+  created_at: string
+}
+
+export interface AlertRules {
+  price: PriceRule[]
+  allocation_threshold_pp: string | null
+}
+
+export function getAlerts(): Promise<AlertsResponse> {
+  return request<AlertsResponse>('/alerts')
+}
+
+export function markAlertSeen(id: number): Promise<AlertsResponse> {
+  return request<AlertsResponse>(`/alerts/${id}/seen`, { method: 'POST', body: {} })
+}
+
+export function markAllAlertsSeen(): Promise<AlertsResponse> {
+  return request<AlertsResponse>('/alerts/seen', { method: 'POST', body: {} })
+}
+
+export function evaluateAlerts(): Promise<AlertsResponse> {
+  return request<AlertsResponse>('/alerts/evaluate', { method: 'POST', body: {} })
+}
+
+export function getAlertRules(): Promise<AlertRules> {
+  return request<AlertRules>('/alerts/rules')
+}
+
+export function addPriceRule(rule: {
+  ticker: string
+  direction: 'above' | 'below'
+  threshold: string
+}): Promise<AlertRules> {
+  return request<AlertRules>('/alerts/rules/price', { method: 'POST', body: rule })
+}
+
+export function deleteAlertRule(id: number): Promise<AlertRules> {
+  return request<AlertRules>(`/alerts/rules/${id}`, { method: 'DELETE' })
+}
+
+export function setAllocationAlert(thresholdPp: string | null): Promise<AlertRules> {
+  return request<AlertRules>('/alerts/rules/allocation', {
+    method: 'PUT',
+    body: { threshold_pp: thresholdPp },
+  })
+}
+
+// One segment's per-asset targets (ticker -> fraction of the segment);
+// empty clears them.
+export function putAllocationAssetTargets(
+  bucket: string,
+  targets: Record<string, string>,
+): Promise<AllocationResponse> {
+  return request<AllocationResponse>('/portfolio/allocation/asset-targets', {
+    method: 'PUT',
+    body: { bucket, targets },
+  })
+}
+
+export function getIncomeCalendar(): Promise<IncomeCalendar> {
+  return request<IncomeCalendar>('/portfolio/income-calendar')
+}
+
+export function getReturnSummary(): Promise<{ windows: ReturnWindow[] }> {
+  return request<{ windows: ReturnWindow[] }>('/portfolio/returns-summary')
 }
 
 export function getContributions(months = 24): Promise<ContributionsResponse> {
@@ -745,6 +1108,34 @@ export interface SnapshotDetail extends SnapshotSummary {
   allocation_currency: Record<string, string>
   allocation_broker: Record<string, string>
   usd_brl_rate: string | null
+}
+
+// One report per calendar year, computed on request. Every _pct is a
+// fraction; irr_pct is over the year itself, not annualised.
+export interface AnnualReport {
+  year: number
+  start: string
+  end: string
+  partial: boolean
+  start_value_brl: string
+  end_value_brl: string
+  net_contributions_brl: string
+  gain_brl: string
+  income_brl: string
+  twr_pct: string
+  irr_pct: string | null
+  cdi_pct: string | null
+  ibov_pct: string | null
+  months: (string | null)[]
+}
+
+export interface AnnualReportsResponse {
+  years: AnnualReport[]
+  warnings: string[]
+}
+
+export function getAnnualReports(): Promise<AnnualReportsResponse> {
+  return request<AnnualReportsResponse>('/reports/annual')
 }
 
 export function getMonthlyReports(): Promise<{ items: SnapshotSummary[] }> {

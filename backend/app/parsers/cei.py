@@ -27,6 +27,7 @@ from app.parsers.base import (
     ParseResult,
     ParsedTransaction,
     ParserWarning,
+    PositionAssertion,
     SkippedRow,
 )
 
@@ -143,6 +144,7 @@ def parse_cei_xlsx(file: BinaryIO | bytes) -> ParseResult:
 
     transactions: list[ParsedTransaction] = []
     skipped: list[SkippedRow] = []
+    assertions: list[PositionAssertion] = []
     warnings: list[ParserWarning] = []
     for row_number, row in enumerate(data_rows, start=2):
         if row is None or all(c is None or str(c).strip() == "" for c in row):
@@ -175,21 +177,40 @@ def parse_cei_xlsx(file: BinaryIO | bytes) -> ParseResult:
 
         ticker, asset_name, asset_class = _parse_product(str(product_raw))
 
-        # A lent ticker's "Atualização (Credito)" is a lending re-credit, not a
-        # real position change (see lending_tickers note above): drop it so the
-        # position is not inflated by phantom shares. Conversions (same
-        # movement on a non-lent ticker) fall through and stay transfers.
-        if (
-            direction == "credito"
-            and movement_key == "atualização"
-            and ticker in lending_tickers
-        ):
+        # "Atualização" restates a position, it does not move one — so it
+        # never becomes a transaction. Checked against the broker: the rows
+        # asserted exactly the positions the account holds, while importing
+        # them as credits would have doubled those positions with shares
+        # that do not exist.
+        #
+        # This used to be skipped only for tickers with `Empréstimo` rows in
+        # the same file, which missed every ticker that was renamed after
+        # being lent — the lending rows carry the old ticker and the
+        # position the new one, so the names never matched. Dropping the condition removes
+        # the failure mode along with the heuristic.
+        #
+        # A ticker conversion (old -> new code) also arrives as one of these, so the
+        # new position is no longer created automatically. That is the honest
+        # outcome: a conversion needs a cost basis the row does not carry,
+        # and the manual legs this book already has prove the automatic
+        # import was never enough. The assertion below turns it into a
+        # visible "B3 says 83, your book has 0" instead of a silent guess.
+        if movement_key == "atualização":
+            assertions.append(
+                PositionAssertion(
+                    row=row_number,
+                    ticker=ticker,
+                    date=tx_date,
+                    quantity=_parse_decimal(qty_raw),
+                    lending_ticker=ticker in lending_tickers,
+                )
+            )
             skipped.append(
                 SkippedRow(
                     row_number,
                     movement,
-                    "lending re-credit (ticker participates in Empréstimo); "
-                    "shares never left custody",
+                    "position statement, not a movement: compared with the "
+                    "book instead of imported",
                 )
             )
             continue
@@ -276,7 +297,12 @@ def parse_cei_xlsx(file: BinaryIO | bytes) -> ParseResult:
     # The export lists rows newest-first (also within a day); reverse to
     # chronological order so intra-day sequencing is correct downstream.
     transactions.reverse()
-    return ParseResult(transactions=transactions, skipped=skipped, warnings=warnings)
+    return ParseResult(
+        transactions=transactions,
+        skipped=skipped,
+        warnings=warnings,
+        assertions=assertions,
+    )
 
 
 def _parse_product(product: str) -> tuple[str, str | None, AssetClass]:

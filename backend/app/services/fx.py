@@ -53,6 +53,8 @@ def get_usd_brl(db: Session, on: date) -> FxResult | None:
     cached = _latest_cached(db, on)
     if cached is not None and cached.date == on:
         return FxResult(rate=cached.rate, rate_date=cached.date, stale=False)
+    if cached is not None and _no_bulletin(db, on, cached):
+        return FxResult(rate=cached.rate, rate_date=cached.date, stale=False)
 
     now = datetime.now(timezone.utc)
     attempted = _last_attempt.get(on)
@@ -74,6 +76,30 @@ def get_usd_brl(db: Session, on: date) -> FxResult | None:
     if cached is None:
         return None
     return FxResult(rate=cached.rate, rate_date=cached.date, stale=False)
+
+
+def _no_bulletin(db: Session, on: date, cached: ExchangeRate) -> bool:
+    """True when `on` provably has no PTAX bulletin, so asking the API again
+    can only return the rate already cached.
+
+    A weekend never has one. A past weekday with stored bulletins on both
+    sides of it, close together, is a holiday: the bulletins are stored by
+    range fetches, so its own would be there too. Measured 2026-11-13: the
+    dividend and contribution dates that fell on weekends and holidays made
+    23 PTAX requests on every cold open of the Dashboard, 7.8 s of it.
+    Today and the future are still asked (the bulletin lands around 13:00).
+    """
+    if on - cached.date > timedelta(days=LOOKBACK_DAYS):
+        return False  # the stored rate is too old to be the last bulletin
+    if on.weekday() >= 5:
+        return True
+    after = db.execute(
+        select(ExchangeRate.date)
+        .where(ExchangeRate.pair == PAIR, ExchangeRate.date > on)
+        .order_by(ExchangeRate.date)
+        .limit(1)
+    ).scalar_one_or_none()
+    return after is not None and after - on <= timedelta(days=LOOKBACK_DAYS)
 
 
 def get_usd_brl_series(db: Session, start: date, end: date) -> dict[date, Decimal]:

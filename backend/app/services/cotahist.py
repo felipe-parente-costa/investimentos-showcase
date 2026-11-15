@@ -31,7 +31,7 @@ the only thing the fallback walk-back retries.
 
 import logging
 import zipfile
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal
 from io import BytesIO
@@ -43,6 +43,7 @@ from sqlalchemy.orm import Session
 from app.models.enums import AssetClass, Market
 from app.models.quote import Quote
 from app.models.transaction import Transaction
+from app.services.b3_calendar import previous_session, sessions_between
 from app.services.portfolio import compute_positions
 
 logger = logging.getLogger(__name__)
@@ -90,21 +91,19 @@ class CotahistFetchResult:
     requested_date: date  # date we first tried
     fallback_days: int  # requested_date - session_date, in calendar days
     quotes: dict[str, Decimal]  # ticker -> close price (BRL)
+    # Requested but absent from the file at TPMERC=010 — not priced by the
+    # pregão (a transitory instrument such as a subscription right, or a delisting).
+    missing: list[str] = field(default_factory=list)
 
 
 def expected_previous_session(requested: date) -> date:
-    """Last weekday (Mon-Fri) strictly before `requested` — a baseline for
-    the caller to detect an abnormal fallback (session_date older than
-    this). Does not know about B3 holidays (full pregão-calendar checking
-    is deferred — see BACKLOG), so it is deliberately conservative: the day
-    after a holiday shows one extra fallback day versus this baseline,
-    which is an acceptable false positive for a warning log — a human sees
-    one unexplained day, not a wall of noise every single Monday from the
-    (correctly expected) weekend gap."""
-    day = requested - timedelta(days=1)
-    while day.weekday() >= 5:  # Saturday=5, Sunday=6
-        day -= timedelta(days=1)
-    return day
+    """Last B3 session strictly before `requested` (services/b3_calendar.py).
+    Knowing holidays matters twice: the day after one, the stored session
+    already IS the expected one — without the calendar the job missed that,
+    refetched on every startup (1.197 and 1.533 duplicate rows after 07/09
+    and 12/10/2026, while the VM was restarting every 5 minutes) — and the
+    official close was flagged stale all day."""
+    return previous_session(requested)
 
 
 def _download(on: date) -> bytes:
@@ -126,7 +125,9 @@ def _download(on: date) -> bytes:
     return response.content
 
 
-def _parse(content: bytes, tickers: set[str]) -> tuple[date, dict[str, Decimal]]:
+def _parse(
+    content: bytes, tickers: set[str]
+) -> tuple[date, dict[str, Decimal], list[str]]:
     try:
         with zipfile.ZipFile(BytesIO(content)) as zf:
             names = zf.namelist()
@@ -151,13 +152,17 @@ def _parse(content: bytes, tickers: set[str]) -> tuple[date, dict[str, Decimal]]
             continue
         found[codneg] = Decimal(line[_CLOSE]) / _CENTS
 
+    # Fail loud per ticker, not per file: one requested ticker the pregão
+    # does not price (a transitory instrument) used to discard all the others and
+    # leave the whole session unstored. Nothing found at all means the file
+    # is not what we think it is.
     missing = sorted(tickers - found.keys())
-    if missing:
+    if not found:
         raise CotahistError(
-            f"COTAHIST {session_date.isoformat()} did not include expected "
-            f"ticker(s) at TPMERC={_LOT_MARKET}: {', '.join(missing)}"
+            f"COTAHIST {session_date.isoformat()} did not include any expected "
+            f"ticker at TPMERC={_LOT_MARKET}: {', '.join(missing)}"
         )
-    return session_date, found
+    return session_date, found, missing
 
 
 def fetch_cotahist(
@@ -186,12 +191,13 @@ def fetch_cotahist(
         except CotahistError as exc:
             download_errors.append(str(exc))
             continue
-        session_date, quotes = _parse(content, tickers)
+        session_date, quotes, missing = _parse(content, tickers)
         return CotahistFetchResult(
             session_date=session_date,
             requested_date=requested_date,
             fallback_days=(requested_date - session_date).days,
             quotes=quotes,
+            missing=missing,
         )
     raise CotahistError(
         f"no COTAHIST file published for {requested_date.isoformat()} or the "
@@ -245,34 +251,42 @@ def _close_row_exists(db: Session, ticker: str, on: date) -> bool:
     )
 
 
-def close_watermark(db: Session) -> date:
-    """Newest official-close session this module has written, clamped to the
-    cutoff eve. Sessions at or below the clamp belong to the yfinance era
-    (including the 2026-07-13 one-off correction rows, which are
-    source='cotahist' but dated June) — the catch-up must never walk back
-    past the cutoff."""
-    newest = db.execute(
-        select(func.max(Quote.date)).where(
-            Quote.source == "cotahist", Quote.kind == "close"
-        )
-    ).scalar()
-    floor = BR_COTAHIST_CLOSE_CUTOFF - timedelta(days=1)
-    return newest if newest is not None and newest > floor else floor
+def _row_exists(db: Session, ticker: str, on: date, kind: str) -> bool:
+    return (
+        db.execute(
+            select(Quote.id)
+            .where(
+                Quote.ticker == ticker,
+                Quote.date == on,
+                Quote.kind == kind,
+                Quote.source == "cotahist",
+            )
+            .limit(1)
+        ).first()
+        is not None
+    )
 
 
-def weekdays_between(after: date, upto: date) -> list[date]:
-    """Mon-Fri dates in (after, upto], ascending — candidate B3 sessions the
-    daily job may have missed. Holidays are included on purpose: probing an
-    exact day whose file never exists just fails one download and is how a
-    holiday is told apart from a missed session (no pregão calendar exists
-    in the codebase)."""
-    out = []
-    day = after + timedelta(days=1)
-    while day <= upto:
-        if day.weekday() < 5:
-            out.append(day)
-        day += timedelta(days=1)
-    return out
+def missing_sessions(db: Session, upto: date) -> list[date]:
+    """Sessions from the cutoff through `upto` with no official close at all
+    — what the daily job's catch-up probes. It used to probe only past the
+    newest stored session (a watermark), so a missed day followed by a
+    stored one was skipped forever: 2026-09-14 had a published file and no
+    close until 2026-10-28. A ticker missing from an otherwise stored
+    session (bought later) does not count — the session is there."""
+    stored = set(
+        db.execute(
+            select(Quote.date)
+            .where(
+                Quote.source == "cotahist",
+                Quote.kind == "close",
+                Quote.date >= BR_COTAHIST_CLOSE_CUTOFF,
+            )
+            .distinct()
+        ).scalars()
+    )
+    candidates = sessions_between(BR_COTAHIST_CLOSE_CUTOFF - timedelta(days=1), upto)
+    return [day for day in candidates if day not in stored]
 
 
 def store_cotahist_closes(db: Session, result: CotahistFetchResult) -> int:
@@ -319,11 +333,18 @@ def store_cotahist_quotes(db: Session, result: CotahistFetchResult) -> int:
     stays visible in the stored data itself, not just in the
     CotahistFetchResult returned here — Commit 3's scheduler compares it
     against the expected last business day and logs a warning when they
-    diverge."""
+    diverge. The intraday row has the same guard: a ticker the pregão never
+    prices keeps session_already_stored False, so the job refetches the
+    same session on every run, and an unguarded insert would repeat the
+    2.751 duplicate rows cleaned on 2026-10-28 — and, on an afternoon
+    restart, hand _latest_cached a newer-fetched morning close over the
+    brapi afternoon price."""
     now = datetime.now(timezone.utc)
     write_close = result.session_date >= BR_COTAHIST_CLOSE_CUTOFF
     closes_written = 0
     for ticker, price in result.quotes.items():
+        if _row_exists(db, ticker, result.session_date, "intraday"):
+            continue
         db.add(
             Quote(
                 ticker=ticker,

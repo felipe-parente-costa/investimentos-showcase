@@ -22,7 +22,30 @@ const PERIOD_LABELS: Record<RiskPeriod, string> = {
   MAX: 'Desde o início',
 }
 
+// A seção era uma rolagem só de ~5.500 px. Abas por pergunta: como a
+// carteira oscila, como se compara ao mercado, onde o risco se concentra e
+// o que anda junto. O período vale para todas; a aba escolhida é lembrada
+// neste navegador.
+type RiskTab = 'resumo' | 'mercado' | 'concentracao' | 'correlacao'
+const TABS: { value: RiskTab; label: string }[] = [
+  { value: 'resumo', label: 'Resumo' },
+  { value: 'mercado', label: 'Contra o mercado' },
+  { value: 'concentracao', label: 'Concentração' },
+  { value: 'correlacao', label: 'Correlação' },
+]
+const TAB_KEY = 'lastro-risco-aba'
+
+function storedTab(): RiskTab {
+  try {
+    const value = window.localStorage.getItem(TAB_KEY)
+    return TABS.some((tab) => tab.value === value) ? (value as RiskTab) : 'resumo'
+  } catch {
+    return 'resumo'
+  }
+}
+
 export default function Risco() {
+  const [tab, setTabState] = useState<RiskTab>(storedTab)
   const [period, setPeriod] = useState<RiskPeriod>('1A')
   const [groupBy, setGroupBy] = useState<RiskGroupBy>('sector')
   const [data, setData] = useState<RiskResponse | null>(null)
@@ -45,8 +68,17 @@ export default function Risco() {
     }
   }, [period, groupBy])
 
+  function setTab(next: RiskTab) {
+    setTabState(next)
+    try {
+      window.localStorage.setItem(TAB_KEY, next)
+    } catch {
+      // sem armazenamento: a aba só não é lembrada
+    }
+  }
+
   return (
-    <main className="mx-auto max-w-6xl space-y-4 p-6">
+    <main className="mx-auto max-w-6xl space-y-4 p-4 sm:p-6">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
           <h2 className="font-display text-lg font-semibold">Risco</h2>
@@ -87,56 +119,89 @@ export default function Risco() {
         </div>
       )}
 
+      <div role="tablist" className="flex flex-wrap gap-x-1 border-b border-slate-800">
+        {TABS.map((item) => (
+          <button
+            key={item.value}
+            type="button"
+            role="tab"
+            aria-selected={tab === item.value}
+            onClick={() => setTab(item.value)}
+            className={`-mb-px border-b-2 px-3 py-2 text-sm transition-colors ${
+              tab === item.value
+                ? 'border-sky-500 text-slate-100'
+                : 'border-transparent text-slate-400 hover:text-slate-200'
+            }`}
+          >
+            {item.label}
+          </button>
+        ))}
+      </div>
+
       {!error && data !== null && (
         <>
-          <RiskSummaryCards
-            overall={data.overall}
-            periodLabel={data.period_label}
-            varHorizons={data.var_horizons}
-          />
+          {tab === 'resumo' && (
+            <>
+              <RiskSummaryCards
+                overall={data.overall}
+                periodLabel={data.period_label}
+                varHorizons={data.var_horizons}
+              />
 
-          <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
-            <DrawdownChart points={data.drawdown_series} error={false} />
-            <RollingVolatilityChart
-              points21d={data.rolling_volatility_21d}
-              points63d={data.rolling_volatility_63d}
-              error={false}
-            />
-          </div>
+              <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
+                <DrawdownChart points={data.drawdown_series} error={false} />
+                <RollingVolatilityChart
+                  points21d={data.rolling_volatility_21d}
+                  points63d={data.rolling_volatility_63d}
+                  error={false}
+                />
+              </div>
 
-          <RiskReturnScatter
-            data={data.risk_return}
-            groupBy={groupBy}
-            onGroupByChange={setGroupBy}
-            periodLabel={data.period_label}
-          />
+              <ReturnHistogram
+                returns={data.daily_returns}
+                error={false}
+                skewness={data.overall.skewness}
+                kurtosisExcess={data.overall.kurtosis_excess}
+              />
+            </>
+          )}
 
-          <ReturnHistogram
-            returns={data.daily_returns}
-            error={false}
-            skewness={data.overall.skewness}
-            kurtosisExcess={data.overall.kurtosis_excess}
-          />
+          {tab === 'mercado' && (
+            <>
+              <BenchmarkComparison
+                comparisons={data.benchmark_comparison}
+                periodLabel={data.period_label}
+              />
 
-          <BenchmarkComparison
-            comparisons={data.benchmark_comparison}
-            periodLabel={data.period_label}
-          />
+              <RiskReturnScatter
+                data={data.risk_return}
+                groupBy={groupBy}
+                onGroupByChange={setGroupBy}
+                periodLabel={data.period_label}
+              />
 
-          <StressScenarios scenarios={data.stress_scenarios} />
+              <StressScenarios scenarios={data.stress_scenarios} />
+            </>
+          )}
 
-          <RiskGroupsSection
-            groups={data.groups}
-            groupCorrelation={data.group_correlation}
-            coveragePct={data.risk_universe_coverage_pct}
-            groupBy={groupBy}
-            onGroupByChange={setGroupBy}
-            error={false}
-          />
+          {tab === 'concentracao' && (
+            <>
+              <RiskGroupsSection
+                groups={data.groups}
+                groupCorrelation={data.group_correlation}
+                coveragePct={data.risk_universe_coverage_pct}
+                groupBy={groupBy}
+                onGroupByChange={setGroupBy}
+                error={false}
+              />
 
-          <FixedIncomeRiskCard data={data.fixed_income ?? undefined} />
+              <FixedIncomeRiskCard data={data.fixed_income ?? undefined} />
+            </>
+          )}
 
-          <CorrelationExplorer groupCorrelation={data.group_correlation} groupBy={groupBy} />
+          {tab === 'correlacao' && (
+            <CorrelationExplorer groupCorrelation={data.group_correlation} groupBy={groupBy} />
+          )}
 
           {data.warnings.length > 0 && (
             <details className="rounded-xl border border-amber-900/60 bg-amber-950/20 p-4 text-xs text-amber-300">

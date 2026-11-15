@@ -1,4 +1,5 @@
 import { STATIC_DEMO } from '../api/staticDemo'
+import TickerLink from './TickerLink'
 import { useMemo, useState } from 'react'
 import type { Position } from '../api/client'
 import {
@@ -403,7 +404,7 @@ export default function PositionsTable({
                         {initials(position.ticker)}
                       </span>
                       <div className="min-w-0">
-                        <span className="font-medium">{position.ticker}</span>
+                        <TickerLink ticker={position.ticker} />
                         {kind === 'parent' && (
                           <span
                             title="Soma de todas as custódias"

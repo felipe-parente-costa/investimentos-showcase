@@ -19,10 +19,9 @@ from urllib.parse import quote
 
 import httpx
 
-from app.core.config import settings
 from app.schemas.market import Fng, FngEntry, Indicator, MarketOut, Mayer
 from app.services.history import fetch_binance_usd_history, fetch_yfinance_history
-from app.services.quotes import QuoteFetchError, _get_json
+from app.services.quotes import QuoteFetchError, _get_json, brapi_headers
 
 HTTP_TIMEOUT = 10.0
 CACHE_TTL = timedelta(minutes=30)
@@ -166,9 +165,8 @@ def _fetch_ibov_brapi() -> Indicator:
     # brapi's IBOV symbol is ^BVSP; the caret must be URL-encoded (%5EBVSP) or
     # brapi rejects/ times out. The same response carries the change, so no
     # extra call is needed.
-    params = {"token": settings.brapi_token} if settings.brapi_token else {}
     data = _get_json(
-        f"https://brapi.dev/api/quote/{quote('^BVSP', safe='')}", params=params
+        f"https://brapi.dev/api/quote/{quote('^BVSP', safe='')}", headers=brapi_headers()
     )
     result = (data.get("results") or [None])[0]
     if not result or result.get("regularMarketPrice") is None:

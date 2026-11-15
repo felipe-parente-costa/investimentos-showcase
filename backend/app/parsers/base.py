@@ -26,6 +26,9 @@ class ParsedTransaction:
     institution: str | None = None
     custody: Custody | None = None
     indexer: Indexer | None = None
+    # custody_transfer only: where the quantity leaves and lands.
+    custody_from: Custody | None = None
+    custody_to: Custody | None = None
 
 
 @dataclass
@@ -53,10 +56,32 @@ class ParserWarning:
 
 
 @dataclass
+class PositionAssertion:
+    """What the source claims a position was on a date — never a movement.
+
+    B3 states these as `Atualização` rows. They restate a holding instead of
+    changing it (checked against the broker: the rows assert exactly the
+    positions the account holds), so importing one
+    as a credit invents shares. Kept out of the ledger and compared with the
+    book instead, which turns them into a drift detector.
+    """
+
+    row: int
+    ticker: str
+    date: date
+    quantity: Decimal
+    # The same file carries `Empréstimo` rows for this ticker, where the
+    # assertion is the lent lot rather than the whole position (part of the
+    # shares held) — not comparable, so not worth a warning.
+    lending_ticker: bool = False
+
+
+@dataclass
 class ParseResult:
     transactions: list[ParsedTransaction]
     skipped: list[SkippedRow]
     warnings: list[ParserWarning] = field(default_factory=list)
+    assertions: list[PositionAssertion] = field(default_factory=list)
 
 
 class ParseError(Exception):

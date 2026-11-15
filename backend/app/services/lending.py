@@ -411,7 +411,15 @@ def reconcile(
             continue
         # No contract within the window and inside the horizon: a real trade.
     return (
-        ParseResult(transactions=transactions, skipped=skipped, warnings=warnings),
+        ParseResult(
+            transactions=transactions,
+            skipped=skipped,
+            warnings=warnings,
+            # Position statements are not movements, so the reconciler has
+            # nothing to say about them — but dropping them here would lose
+            # the drift check, since reconciliation now always runs.
+            assertions=result.assertions,
+        ),
         stats,
     )
 

@@ -13,6 +13,15 @@ class Settings(BaseSettings):
     scheduler_enabled: bool = True
     backup_dir: Path = BASE_DIR / "backups"
     backup_keep: int = 30
+    # Second copy of each backup outside the WSL virtual disk (e.g. a
+    # /mnt/c path), so losing the ext4.vhdx does not take the backups with
+    # it. Empty = off.
+    backup_mirror_dir: str = ""
+    # Binance read-only API key (Gerenciamento de API -> só "Habilitar
+    # leitura"). Empty = the daily sync is off and the file import is the
+    # only way in.
+    binance_api_key: str = ""
+    binance_api_secret: str = ""
 
 
 settings = Settings()

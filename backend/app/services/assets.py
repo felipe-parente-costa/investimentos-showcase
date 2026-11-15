@@ -14,10 +14,9 @@ from typing import Callable
 
 from sqlalchemy.orm import Session
 
-from app.core.config import settings
 from app.models.asset_meta import AssetMeta
 from app.models.enums import AssetClass, Market
-from app.services.quotes import QuoteFetchError, _get_json
+from app.services.quotes import QuoteFetchError, _get_json, brapi_headers
 
 FETCH_MEMO_WINDOW = timedelta(minutes=5)
 
@@ -69,10 +68,17 @@ class AssetMetaResult:
 
 
 _fetch_attempts: dict[str, datetime] = {}
+# A ticker no profile source knows (a transitory instrument such as a
+# never trades) failed on every open past the 5-minute memo, each failure
+# one brapi request against a 1,000/month quota. After a failure the next
+# try waits a day; a restart still retries once.
+FAILURE_BACKOFF_WINDOW = timedelta(hours=24)
+_failed: set[str] = set()
 
 
 def reset_memo() -> None:
     _fetch_attempts.clear()
+    _failed.clear()
 
 
 def get_asset_meta(
@@ -97,14 +103,17 @@ def get_asset_meta(
 
     now = datetime.now(timezone.utc)
     attempted = _fetch_attempts.get(ticker)
-    if attempted is not None and now - attempted < FETCH_MEMO_WINDOW:
+    window = FAILURE_BACKOFF_WINDOW if ticker in _failed else FETCH_MEMO_WINDOW
+    if attempted is not None and now - attempted < window:
         return AssetMetaResult(sector=None, country=None)
     _fetch_attempts[ticker] = now
 
     try:
         sector, country, industry, source = fetcher(ticker)
     except QuoteFetchError:
+        _failed.add(ticker)
         return AssetMetaResult(sector=None, country=None)
+    _failed.discard(ticker)
 
     sector = _normalize(sector, SECTOR_PT)
     country = _normalize(country, COUNTRY_PT)
@@ -133,10 +142,11 @@ def get_asset_meta(
 
 def fetch_b3_profile(ticker: str) -> tuple[str | None, str | None, str | None, str]:
     try:
-        params = {"modules": "summaryProfile"}
-        if settings.brapi_token:
-            params["token"] = settings.brapi_token
-        data = _get_json(f"https://brapi.dev/api/quote/{ticker}", params=params)
+        data = _get_json(
+            f"https://brapi.dev/api/quote/{ticker}",
+            params={"modules": "summaryProfile"},
+            headers=brapi_headers(),
+        )
         results = data.get("results") or []
         profile = results[0].get("summaryProfile") if results else None
         if profile and (profile.get("sector") or profile.get("country")):

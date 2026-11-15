@@ -1,4 +1,4 @@
-from datetime import date
+from datetime import date, datetime
 from decimal import Decimal
 
 from pydantic import BaseModel
@@ -27,3 +27,22 @@ class ImportResultOut(BaseModel):
     # already known (timeline-extension idempotency). None for other sources.
     events_added: int | None = None
     events_known: int | None = None
+    # True when nothing was written: the upload ran the real import path
+    # and everything it did was rolled back. Absent on a real import.
+    preview: bool | None = None
+
+
+class SourceFreshnessOut(BaseModel):
+    source: str
+    label: str
+    last_import_at: datetime | None
+    last_import_inferred: bool
+    covers_until: date | None
+    last_transaction_date: date | None
+    transactions: int
+    stale: bool
+
+
+class LedgerFreshnessOut(BaseModel):
+    sources: list[SourceFreshnessOut]
+    warnings: list[str]

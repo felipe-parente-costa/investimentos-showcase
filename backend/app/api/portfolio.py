@@ -3,7 +3,7 @@ from datetime import date, datetime, timedelta, timezone
 from decimal import ROUND_HALF_UP, Decimal
 from typing import Callable
 
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
@@ -11,6 +11,11 @@ from app.core.db import get_db
 from app.models.enums import AssetClass, Market, Operation
 from app.models.transaction import Transaction
 from app.schemas.portfolio import (
+    AllocationOut,
+    AllocationAssetTargetsIn,
+    AllocationTargetsIn,
+    DataHealthOut,
+    AssetDetailOut,
     CapmOut,
     CapmSegmentOut,
     ContributionMonthOut,
@@ -19,6 +24,7 @@ from app.schemas.portfolio import (
     FixedIncomeRiskOut,
     GroupCorrelationOut,
     HistoryPointOut,
+    IncomeCalendarOut,
     IndexerSliceOut,
     InstitutionSliceOut,
     PerformanceOut,
@@ -28,6 +34,8 @@ from app.schemas.portfolio import (
     PositionOut,
     ReturnPointOut,
     ReturnSeriesOut,
+    ReturnSummaryOut,
+    ReturnWindowOut,
     ReturnsOut,
     RiskGroupOut,
     RiskOut,
@@ -42,6 +50,19 @@ from app.schemas.portfolio import (
     StressScenarioOut,
     UsdBrlMarketOut,
 )
+from app.services.allocation import (
+    BUCKETS,
+    Holding,
+    TargetsError,
+    bucket_of,
+    build_allocation,
+    save_asset_targets,
+    save_targets,
+)
+from app.services.asset_detail import build_asset_detail
+from app.services.backup import backup_status
+from app.services.data_health import DataHealth, build_data_health
+from app.services.freshness import ledger_freshness
 from app.services.assets import get_asset_meta
 from app.services.benchmarks import build_performance
 from app.services.capm import build_capm
@@ -56,7 +77,9 @@ from app.services.quotes import (
     get_usdbrl_market_rate,
 )
 from app.services.usd import FxUnavailable, to_usd_transactions
+from app.services.income_calendar import build_income_calendar
 from app.services.indexer import resolve_indexer
+from app.services.irr import build_return_summary
 from app.services.returns import build_returns
 from app.services.risk import build_risk
 from app.services.segments import SegmentRow, aggregate_segments, segment_of
@@ -99,9 +122,13 @@ def get_portfolio_contributions(
     """
     months = max(1, min(months, 120))
     today = datetime.now(timezone.utc).date()
-    start_year = today.year - (months - 1 + today.month - 1) // 12
-    start_month = (today.month - 1 - (months - 1)) % 12 + 1
-    start = date(start_year, start_month, 1)
+    # Months counted on one axis (year * 12 + month), so the year borrows
+    # exactly when the month wraps. Deriving the two separately got the year
+    # wrong whenever the window started in January or ended in one: in
+    # December the 24 months ran Jan 2024..Dec 2025, missing the whole
+    # current year.
+    first = today.year * 12 + (today.month - 1) - (months - 1)
+    start = date(first // 12, first % 12 + 1, 1)
 
     buckets: dict[str, dict[str, Decimal]] = {}
     cursor_year, cursor_month = start.year, start.month
@@ -237,6 +264,158 @@ def get_portfolio_returns(
             for s in result.series
         ],
         warnings=result.warnings,
+    )
+
+
+@router.get("/asset", response_model=AssetDetailOut)
+def get_portfolio_asset(ticker: str, db: Session = Depends(get_db)) -> AssetDetailOut:
+    """One asset end to end: position, income, return (TWR and TIR, in BRL)
+    and the daily path of price, average price and quantity. The ticker is a
+    query parameter because bond names carry spaces and "+"."""
+    detail = build_asset_detail(db, ticker)
+    if detail is None:
+        raise HTTPException(status_code=404, detail="Ativo sem lançamentos.")
+    out = AssetDetailOut.model_validate(detail, from_attributes=True)
+    if out.returns is not None:
+        out.returns.gain_brl = _cents(out.returns.gain_brl)
+        out.returns.net_contributions_brl = _cents(out.returns.net_contributions_brl)
+    return out
+
+
+def portfolio_health(db: Session, portfolio: PortfolioOut | None = None) -> DataHealth:
+    portfolio = portfolio or get_portfolio(db)
+    stale = [p.ticker for p in portfolio.positions if p.priced and p.quote_stale]
+    if portfolio.fx_stale:
+        stale.append("Dólar (PTAX)")
+    return build_data_health(
+        portfolio.warnings,
+        stale,
+        ledger_freshness(db).warnings,
+        backup_status().warnings,
+    )
+
+
+@router.get("/data-health", response_model=DataHealthOut)
+def get_portfolio_data_health(db: Session = Depends(get_db)) -> DataHealthOut:
+    """The engine's warnings and the operational ones (backup, broker
+    statements, quotes) grouped, in Portuguese, split into what needs action
+    and what is known and accepted."""
+    health = portfolio_health(db)
+    return DataHealthOut(
+        warnings=health.warnings,
+        issues=[vars(issue) for issue in health.issues],
+    )
+
+
+@router.get("/allocation", response_model=AllocationOut)
+def get_portfolio_allocation(
+    contribution: Decimal = Query(Decimal("0"), ge=0),
+    db: Session = Depends(get_db),
+) -> AllocationOut:
+    """The five allocation buckets against the user's targets and, for a
+    contribution in BRL, how to split it (contribution only). Values are the
+    very ones /portfolio shows, grouped."""
+    portfolio = get_portfolio(db)
+    values, warnings = allocation_values(portfolio)
+    result = build_allocation(
+        db, values, contribution, warnings, holdings=allocation_holdings(portfolio)
+    )
+    return AllocationOut.model_validate(result, from_attributes=True)
+
+
+def allocation_holdings(portfolio: PortfolioOut) -> dict[str, dict[str, Holding]]:
+    """Each bucket's assets with value and quantity, custodies summed."""
+    holdings: dict[str, dict[str, Holding]] = {key: {} for key in BUCKETS}
+    for position in portfolio.positions:
+        key = bucket_of(position.market, position.asset_class)
+        if key is None or position.market_value_brl is None:
+            continue
+        holding = holdings[key].setdefault(position.ticker, Holding(ZERO, ZERO))
+        holding.value_brl += position.market_value_brl
+        holding.quantity += position.quantity
+    return holdings
+
+
+def allocation_values(portfolio: PortfolioOut) -> tuple[dict[str, Decimal], list[str]]:
+    """The five buckets' values in BRL, from the very positions /portfolio
+    shows."""
+    values = {key: ZERO for key in BUCKETS}
+    warnings: list[str] = []
+    for position in portfolio.positions:
+        key = bucket_of(position.market, position.asset_class)
+        if key is None:
+            continue
+        if position.market_value_brl is None:
+            warnings.append(f"{position.ticker}: sem valor em R$; fora da alocação")
+            continue
+        values[key] += position.market_value_brl
+    return values, warnings
+
+
+@router.put("/allocation/targets", response_model=AllocationOut)
+def put_portfolio_allocation_targets(
+    payload: AllocationTargetsIn, db: Session = Depends(get_db)
+) -> AllocationOut:
+    """Replace the targets (fractions summing to 1; empty clears them)."""
+    try:
+        save_targets(db, payload.targets)
+    except TargetsError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    return get_portfolio_allocation(Decimal("0"), db)
+
+
+@router.put("/allocation/asset-targets", response_model=AllocationOut)
+def put_portfolio_allocation_asset_targets(
+    payload: AllocationAssetTargetsIn, db: Session = Depends(get_db)
+) -> AllocationOut:
+    """Replace one bucket's per-asset targets (shares of the bucket summing
+    to 1, for assets held in it; empty clears them)."""
+    held = set(allocation_holdings(get_portfolio(db)).get(payload.bucket, {}))
+    try:
+        save_asset_targets(db, payload.bucket, payload.targets, held)
+    except TargetsError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    return get_portfolio_allocation(Decimal("0"), db)
+
+
+@router.get("/income-calendar", response_model=IncomeCalendarOut)
+def get_portfolio_income_calendar(db: Session = Depends(get_db)) -> IncomeCalendarOut:
+    """Income still to be received (declared to B3, quantity on the record
+    date x rate) and the next twelve months projected from the book's own
+    last twelve, rescaled to today's positions. Net of tax; reads only what
+    is already stored."""
+    return IncomeCalendarOut.model_validate(build_income_calendar(db), from_attributes=True)
+
+
+@router.get("/returns-summary", response_model=ReturnSummaryOut)
+def get_portfolio_returns_summary(db: Session = Depends(get_db)) -> ReturnSummaryOut:
+    """The whole portfolio's return three ways, since inception and over the
+    last 12 months: money-weighted (TIR, what the money earned a year),
+    time-weighted (TWR, the figure comparable to an index) and the gain in
+    BRL over the net contributions.
+
+    TIR and gain end on the patrimony /portfolio shows (live quotes), so
+    they add up with the Dashboard's headline; on a day crypto moves a few
+    percent the engine's last close can sit hundreds of reais away. The
+    TWR ends on the last closes, like the benchmark series."""
+    live_total = get_portfolio(db).total_market_value_brl
+    return ReturnSummaryOut(
+        windows=[
+            ReturnWindowOut(
+                key=w.key,
+                start=w.start,
+                end=w.end,
+                twr_pct=w.twr_pct,
+                twr_annual_pct=w.twr_annual_pct,
+                irr_annual_pct=w.irr_annual_pct,
+                gain_brl=_cents(w.gain_brl),
+                net_contributions_brl=_cents(w.net_contributions_brl),
+                cdi_value_brl=_cents(w.cdi_value_brl) if w.cdi_value_brl is not None else None,
+                cdi_irr_annual_pct=w.cdi_irr_annual_pct,
+                dietz_pct=w.dietz_pct,
+            )
+            for w in build_return_summary(db, live_total)
+        ]
     )
 
 

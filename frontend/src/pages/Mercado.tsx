@@ -1,4 +1,5 @@
 import { STATIC_DEMO } from '../api/staticDemo'
+import TickerLink from '../components/TickerLink'
 import { useEffect, useState } from 'react'
 import {
   getMarket,
@@ -269,7 +270,7 @@ function MoverRow({ m, showWindow = false }: { m: Mover; showWindow?: boolean })
   return (
     <li className="flex items-baseline gap-3 py-2">
       <span className="min-w-0 flex-1 truncate" title={m.asset_name ?? m.ticker}>
-        <span className="font-medium text-slate-200">{m.ticker}</span>
+        <TickerLink ticker={m.ticker} className="font-medium text-slate-200" />
         {m.asset_name && m.asset_name !== m.ticker && (
           <span className="ml-1.5 text-xs text-slate-500">{m.asset_name}</span>
         )}

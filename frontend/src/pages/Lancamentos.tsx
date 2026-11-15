@@ -1,6 +1,8 @@
 import { STATIC_DEMO } from '../api/staticDemo'
+import TickerLink from '../components/TickerLink'
 import { useCallback, useEffect, useState } from 'react'
 import {
+  transactionsCsvUrl,
   createTransaction,
   deleteTransaction,
   getTransactions,
@@ -186,15 +188,33 @@ export default function Lancamentos() {
             />
           </label>
         </div>
-        {/* Nothing to write to in the frozen showcase. */}
+        {/* Export and new entry both need the backend: off in the frozen showcase. */}
         {!STATIC_DEMO && (
-          <button
-            type="button"
-            onClick={() => setEditing('new')}
-            className="rounded-lg bg-sky-600 px-4 py-1.5 text-sm font-medium text-inkbrass hover:bg-sky-500"
-          >
-            Novo lançamento
-          </button>
+          <div className="flex gap-2">
+            <a
+              href={transactionsCsvUrl({
+                ticker: ticker || undefined,
+                source: source || undefined,
+                operation: operation || undefined,
+                date_from: dateFrom || undefined,
+                date_to: dateTo || undefined,
+                sort,
+                order,
+              })}
+              download
+              title="Todos os lançamentos com os filtros atuais, sem paginação"
+              className="rounded-lg border border-slate-700 px-3 py-1.5 text-sm text-slate-300 hover:bg-slate-800"
+            >
+              Exportar CSV
+            </a>
+            <button
+              type="button"
+              onClick={() => setEditing('new')}
+              className="rounded-lg bg-sky-600 px-4 py-1.5 text-sm font-medium text-inkbrass hover:bg-sky-500"
+            >
+              Novo lançamento
+            </button>
+          </div>
         )}
       </div>
 
@@ -243,7 +263,7 @@ export default function Lancamentos() {
               >
                 <td className="px-4 py-2 tabular-nums">{formatDate(tx.date)}</td>
                 <td className="px-4 py-2 font-medium">
-                  {tx.ticker}
+                  <TickerLink ticker={tx.ticker} />
                   {tx.custody && (
                     <span
                       title={CUSTODY_LABELS[tx.custody]}

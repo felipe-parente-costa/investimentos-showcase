@@ -27,6 +27,7 @@ from app.services.fx import FxResult, get_usd_brl
 from app.services.history import build_patrimony_history
 from app.services.indexer import resolve_indexer
 from app.services.portfolio import compute_positions
+from app.services.tesouro import parse_bond_ticker
 
 ZERO = Decimal("0")
 CENTS = Decimal("0.01")
@@ -113,7 +114,13 @@ def build_snapshot_data(db: Session, as_of: date) -> SnapshotData | None:
         if not position.is_open:
             continue
         close = _as_of_close(db, ticker, as_of)
-        priced = close is not None and position.asset_class is not AssetClass.fixed_income
+        # Tesouro Direto is marked to market from its PU history, as the
+        # patrimony engine and the Dashboard do; only private fixed income
+        # (no public price) stays at cost.
+        priced = close is not None and (
+            position.asset_class is not AssetClass.fixed_income
+            or parse_bond_ticker(ticker) is not None
+        )
         if priced:
             market_value_native = position.quantity * close
         else:

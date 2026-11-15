@@ -118,6 +118,12 @@
   --color-inkbrass: #1b140a;
 }
 
+/* Barras de rolagem e controles nativos (date picker, select) seguem o
+   tema: sem isto o navegador os desenha claros sobre o fundo escuro. */
+:root {
+  color-scheme: dark;
+}
+
 /* Modo claro "Papel" (2026-07-21) — mesma família quente, luminosidade
    invertida. Escolhido como um ponto próprio (não um espelhamento
    automático do escuro): cada papel de texto/borda revalida seu contraste
@@ -128,6 +134,7 @@
    escurecidos (ΔE/contraste dos demais já passavam sem ajuste) — mesma
    ORDEM do DONUT_PALETTE preservada (não reordenar). */
 :root[data-theme='light'] {
+  color-scheme: light;
   --color-slate-50: #f7f2e6;
   --color-slate-100: #231b12; /* tinta primária (mais escura no claro) */
   --color-slate-200: #3a2f1e;
@@ -203,8 +210,9 @@
    Apenas tamanho/peso — sem cor; combinar com utilitários de cor conforme o uso. */
 @layer components {
   .text-hero {
-    @apply font-display text-5xl font-semibold tracking-tight tabular-nums;
-  } /* ~48px — número herói (patrimônio total), na serifa de display */
+    @apply font-display text-4xl font-semibold tracking-tight tabular-nums sm:text-5xl;
+  } /* ~48px (36px no celular, onde 48 vaza do card) — número herói
+       (patrimônio total), na serifa de display */
   .text-section {
     @apply text-lg font-semibold;
   } /* ~18px — título de seção/card */

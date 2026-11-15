@@ -11,6 +11,10 @@ def main() -> None:
         raise SystemExit(1)
     print(f"Backup criado: {result.path} ({result.size_bytes} bytes)")
     print(f"Total de backups: {result.total_backups}")
+    if result.mirror_path:
+        print(f"Cópia externa: {result.mirror_path}")
+    if result.mirror_error:
+        print(f"Cópia externa falhou: {result.mirror_error}")
     if result.deleted:
         print(f"Removidos na rotação: {', '.join(result.deleted)}")
 

@@ -121,3 +121,18 @@ const dateFormatter = new Intl.DateTimeFormat('pt-BR', { timeZone: 'UTC' })
 export function formatDate(iso: string): string {
   return dateFormatter.format(new Date(`${iso}T12:00:00Z`))
 }
+
+// Um valor digitado à brasileira: "1.500,50", "1500,5", "3.000" (três mil)
+// e também "1500.5". Sem vírgula, ponto seguido de grupos de três dígitos é
+// separador de milhar — "3.000" é três mil, não três. null se não for um
+// número positivo.
+export function parseDecimalInput(text: string): number | null {
+  const cleaned = text.trim().replace(/\s|R\$|US\$/g, '')
+  if (!cleaned) return null
+  let normalized = cleaned
+  if (cleaned.includes(',')) normalized = cleaned.replace(/\./g, '').replace(',', '.')
+  // "3.000" é três mil; "0.045" nunca é milhar (zero à esquerda).
+  else if (/^[1-9]\d{0,2}(\.\d{3})+$/.test(cleaned)) normalized = cleaned.replace(/\./g, '')
+  const value = Number(normalized)
+  return Number.isFinite(value) && value > 0 ? value : null
+}

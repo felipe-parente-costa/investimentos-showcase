@@ -11,10 +11,12 @@ from sqlalchemy.orm import Session
 from app.core.db import get_db
 from app.models.monthly_snapshot import MonthlySnapshot
 from app.schemas.reports import (
+    AnnualReportsOut,
     SnapshotDetailOut,
     SnapshotListOut,
     SnapshotSummaryOut,
 )
+from app.services.annual_reports import build_annual_reports
 from app.services.reports import generate_monthly_snapshot
 
 router = APIRouter(prefix="/reports")
@@ -56,6 +58,13 @@ def _detail(snapshot: MonthlySnapshot) -> SnapshotDetailOut:
         allocation_broker=snapshot.payload.get("allocation_broker", {}),
         usd_brl_rate=snapshot.payload.get("usd_brl_rate"),
     )
+
+
+@router.get("/annual", response_model=AnnualReportsOut)
+def list_annual(db: Session = Depends(get_db)) -> AnnualReportsOut:
+    """One report per calendar year, newest first, computed from the engine
+    on request (nothing stored, so it always reflects the current book)."""
+    return AnnualReportsOut.model_validate(build_annual_reports(db), from_attributes=True)
 
 
 @router.get("/monthly", response_model=SnapshotListOut)

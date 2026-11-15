@@ -7,10 +7,13 @@ Corrections to imported data are expressed as additional manual
 transactions (e.g. a cross-ticker conversion carrying cost).
 """
 
+import csv
+import io
 from datetime import date
 from decimal import Decimal
 
 from fastapi import APIRouter, Depends, HTTPException
+from fastapi.responses import Response
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
@@ -32,6 +35,34 @@ SORT_COLUMNS = {
 }
 
 
+def _filtered(
+    ticker: str | None,
+    source: Source | None,
+    operation: Operation | None,
+    date_from: date | None,
+    date_to: date | None,
+):
+    query = select(Transaction)
+    if ticker:
+        query = query.where(Transaction.ticker.ilike(f"%{ticker.strip()}%"))
+    if source is not None:
+        query = query.where(Transaction.source == source)
+    if operation is not None:
+        query = query.where(Transaction.operation == operation)
+    if date_from is not None:
+        query = query.where(Transaction.date >= date_from)
+    if date_to is not None:
+        query = query.where(Transaction.date <= date_to)
+    return query
+
+
+def _ordered(query, sort: str, order: str):
+    column = SORT_COLUMNS.get(sort, Transaction.date)
+    primary = column.asc() if order == "asc" else column.desc()
+    # created_at breaks ties deterministically across pages.
+    return query.order_by(primary, Transaction.created_at.desc())
+
+
 @router.get("", response_model=TransactionListOut)
 def list_transactions(
     ticker: str | None = None,
@@ -46,35 +77,69 @@ def list_transactions(
     db: Session = Depends(get_db),
 ) -> TransactionListOut:
     limit = max(1, min(limit, 200))
-    query = select(Transaction)
-    if ticker:
-        query = query.where(Transaction.ticker.ilike(f"%{ticker.strip()}%"))
-    if source is not None:
-        query = query.where(Transaction.source == source)
-    if operation is not None:
-        query = query.where(Transaction.operation == operation)
-    if date_from is not None:
-        query = query.where(Transaction.date >= date_from)
-    if date_to is not None:
-        query = query.where(Transaction.date <= date_to)
-
+    query = _filtered(ticker, source, operation, date_from, date_to)
     total = db.execute(
         select(func.count()).select_from(query.subquery())
     ).scalar_one()
-
-    column = SORT_COLUMNS.get(sort, Transaction.date)
-    primary = column.asc() if order == "asc" else column.desc()
     items = (
-        db.execute(
-            # created_at breaks ties deterministically across pages.
-            query.order_by(primary, Transaction.created_at.desc())
-            .limit(limit)
-            .offset(max(0, offset))
-        )
+        db.execute(_ordered(query, sort, order).limit(limit).offset(max(0, offset)))
         .scalars()
         .all()
     )
     return TransactionListOut(items=items, total=total)
+
+
+CSV_COLUMNS = (
+    "data", "ativo", "nome", "classe", "mercado", "corretora", "custodia",
+    "operacao", "quantidade", "preco", "taxas", "total", "moeda", "fonte",
+    "notas", "id",
+)
+
+
+def _decimal_br(value: Decimal | None) -> str:
+    """Plain decimal with a comma, as a pt-BR spreadsheet reads it."""
+    if value is None:
+        return ""
+    return f"{value.normalize():f}".replace(".", ",")
+
+
+@router.get("/export.csv")
+def export_transactions(
+    ticker: str | None = None,
+    source: Source | None = None,
+    operation: Operation | None = None,
+    date_from: date | None = None,
+    date_to: date | None = None,
+    sort: str = "date",
+    order: str = "desc",
+    db: Session = Depends(get_db),
+) -> Response:
+    """Every transaction matching the same filters as the list, unpaged, as
+    a CSV a pt-BR spreadsheet opens directly: ';' between fields, decimal
+    comma, ISO dates (unambiguous and still read as dates), UTF-8 with a
+    BOM so accents survive Excel."""
+    rows = db.execute(
+        _ordered(_filtered(ticker, source, operation, date_from, date_to), sort, order)
+    ).scalars().all()
+    buffer = io.StringIO()
+    writer = csv.writer(buffer, delimiter=";", lineterminator="\r\n")
+    writer.writerow(CSV_COLUMNS)
+    for tx in rows:
+        writer.writerow(
+            (
+                tx.date.isoformat(), tx.ticker, tx.asset_name or "",
+                tx.asset_class.value, tx.market.value, tx.institution or "",
+                tx.custody.value if tx.custody else "", tx.operation.value,
+                _decimal_br(tx.quantity), _decimal_br(tx.unit_price),
+                _decimal_br(tx.fees), _decimal_br(tx.total_value), tx.currency,
+                tx.source.value, tx.notes or "", tx.id,
+            )
+        )
+    return Response(
+        content="\ufeff" + buffer.getvalue(),
+        media_type="text/csv; charset=utf-8",
+        headers={"Content-Disposition": 'attachment; filename="lastro-lancamentos.csv"'},
+    )
 
 
 def _unique_manual_hash(

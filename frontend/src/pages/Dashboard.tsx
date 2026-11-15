@@ -1,11 +1,13 @@
 import { useCallback, useEffect, useState } from 'react'
 import {
   getPortfolio,
-  getPortfolioHistory,
+  getReturnSummary,
   type PortfolioResponse,
+  type ReturnWindow,
 } from '../api/client'
 import type { Position } from '../api/client'
 import AllocationDonut, { type DonutSlice } from '../components/AllocationDonut'
+import DataHealthCard from '../components/DataHealthCard'
 import ContributionsChart from '../components/ContributionsChart'
 import PatrimonyChart from '../components/PatrimonyChart'
 import WealthCompositionBar from '../components/WealthCompositionBar'
@@ -13,7 +15,7 @@ import ReturnsChart from '../components/ReturnsChart'
 import PositionsSection from '../components/PositionsSection'
 import { dashboardGroup, DASHBOARD_GROUPS } from '../lib/grouping'
 import SegmentTabs, { type SegmentFilter } from '../components/SegmentTabs'
-import SummaryCards, { type MonthChange } from '../components/SummaryCards'
+import SummaryCards from '../components/SummaryCards'
 import { ASSET_CLASS_LABELS } from '../lib/format'
 import { classColor, CURRENCY_COLORS } from '../lib/colors'
 import { SkeletonCard, SkeletonChart, SkeletonRows } from '../components/Skeleton'
@@ -46,36 +48,15 @@ function sliceBy(
 
 export default function Dashboard() {
   const [portfolio, setPortfolio] = useState<PortfolioResponse | null>(null)
-  const [twrIndex, setTwrIndex] = useState<string | null>(null)
-  const [monthChange, setMonthChange] = useState<MonthChange | null>(null)
+  const [returns, setReturns] = useState<ReturnWindow[]>([])
   const [error, setError] = useState<string | null>(null)
   const [loading, setLoading] = useState(true)
   const [segment, setSegment] = useState<SegmentFilter>('all')
 
   const load = useCallback(() => {
-    getPortfolioHistory('monthly')
-      .then((data) => {
-        const points = data.points
-        const last = points[points.length - 1]
-        setTwrIndex(last ? last.twr_index : null)
-        // Variação no mês: total de hoje (último ponto mensal) vs fim do mês
-        // anterior (ponto anterior). Derivado do histórico já carregado — só
-        // apresentação, nenhum cálculo novo no backend.
-        if (points.length >= 2) {
-          const prev = Number(points[points.length - 2].total_brl)
-          const current = Number(last.total_brl)
-          setMonthChange({
-            brl: current - prev,
-            pct: prev > 0 ? (current - prev) / prev : null,
-          })
-        } else {
-          setMonthChange(null)
-        }
-      })
-      .catch(() => {
-        setTwrIndex(null)
-        setMonthChange(null)
-      })
+    getReturnSummary()
+      .then((data) => setReturns(data.windows))
+      .catch(() => setReturns([]))
     return getPortfolio()
       .then((data) => {
         setPortfolio(data)
@@ -103,9 +84,13 @@ export default function Dashboard() {
             {error}
           </div>
         )}
+        {/* Saúde dos dados: o que pede ação aparece aberto; o conhecido e
+            aceito (ajustes históricos, ativo a custo) fica atrás de um clique,
+            agrupado e em português. Os problemas também viram pop-up uma vez. */}
+        <DataHealthCard />
         {!error && !portfolio && (
           <div className="space-y-6">
-            <div className="grid grid-cols-2 gap-6 sm:grid-cols-4 sm:max-w-3xl">
+            <div className="grid grid-cols-2 gap-4 lg:grid-cols-4 lg:gap-6">
               <SkeletonCard />
               <SkeletonCard />
               <SkeletonCard />
@@ -143,34 +128,9 @@ export default function Dashboard() {
                 {loading ? 'Atualizando…' : 'Atualizar'}
               </button>
             </div>
-            {/* Avisos de cálculo: colapsados num chip discreto no topo (F5).
-                Um bloco de alerta permanente no rodapé vira "alarme cego" —
-                os avisos são estáveis/informativos, não incidentes. */}
-            {portfolio.warnings.length > 0 && (
-              <details className="group rounded-xl border border-amber-900/60 bg-amber-950/20">
-                <summary className="cursor-pointer list-none px-4 py-2 text-xs font-medium text-amber-300 [&::-webkit-details-marker]:hidden">
-                  ⚠ {portfolio.warnings.length}{' '}
-                  {portfolio.warnings.length === 1
-                    ? 'aviso do cálculo de posições'
-                    : 'avisos do cálculo de posições'}
-                  <span className="ml-2 font-normal text-amber-300/60 group-open:hidden">
-                    mostrar
-                  </span>
-                  <span className="ml-2 hidden font-normal text-amber-300/60 group-open:inline">
-                    ocultar
-                  </span>
-                </summary>
-                <ul className="list-inside list-disc space-y-1 px-4 pb-3 text-xs text-amber-300/90">
-                  {portfolio.warnings.map((warning) => (
-                    <li key={warning}>{warning}</li>
-                  ))}
-                </ul>
-              </details>
-            )}
             <SummaryCards
               portfolio={portfolio}
-              twrIndex={twrIndex}
-              monthChange={monthChange}
+              returns={returns}
             />
             <PatrimonyChart />
             <WealthCompositionBar

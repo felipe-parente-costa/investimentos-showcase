@@ -84,6 +84,8 @@ def import_transactions(
                 market=market,
                 institution=item.institution,
                 custody=item.custody,
+                custody_from=item.custody_from,
+                custody_to=item.custody_to,
                 indexer=item.indexer,
                 currency=item.currency or currency,
                 operation=item.operation,

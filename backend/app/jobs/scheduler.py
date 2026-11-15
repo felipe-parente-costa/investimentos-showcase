@@ -21,10 +21,8 @@
   well under brapi's 1,000/month free quota even with fetch_ibov's
   ~150-310 on the same token. Additive by design: any failure (one ticker
   or the whole window) just leaves the COTAHIST close serving as before.
-  Known limitation: the mon-fri cron does not know B3 holidays (no pregão
-  calendar exists in the codebase — same gap as expected_previous_session);
-  on a holiday brapi returns the previous session's close, a harmless
-  duplicate.
+  Skipped on B3 holidays (services/b3_calendar.py), where brapi would only
+  repeat the previous session's close.
 - reconcile_monthly_snapshots: daily and at startup (replaces the old
   day-1 cron, which lost its only firing chance on 2026-07-01). Creates
   the previous month's snapshot when missing and regenerates any COMPLETED
@@ -33,33 +31,54 @@
   snapshot was computed). The current month is excluded dynamically — its
   partial photo belongs to the manual button. Every regeneration records
   last_recomputed_at + recompute_reason.
+- refresh_announced_dividends: once a day (07:00 BRT) and at startup. Reads
+  B3's public supplement for every issuer held now or until recently and
+  stores the cash distributions it announced (services/b3_dividends.py) —
+  what the "Proventos" screen shows as still to be received. Free, no
+  token; skipped when the last read is under 20 hours old, so restarts do
+  not repeat it.
+- sync_binance: once a day (07:30 BRT) and at startup, when the read-only
+  API key is configured. Imports new fills, Converts, "Comprar cripto" and
+  withdrawals (services/binance_api.py); skipped when it ran less than 20
+  hours ago, so restarts do not repeat it.
+- evaluate_alerts: every 5 minutes, a minute after startup. Turns the book's
+  state into observations (price rules, allocation drift, dividends,
+  operational problems) and creates an alert for each that just started
+  (services/alerts.py) — the pop-ups the screens show.
 - daily_backup: once a day, copies the SQLite database into backups/ and
   rotates to the most recent backups.
+- startup_backup: once at startup, the same backup only if today's file is
+  missing. It never overwrites: a deploy restarts the process
+  several times a day, and each restart would replace the day's snapshot.
 """
 
 import logging
-from datetime import datetime, timezone
+import time
+from datetime import datetime, timedelta, timezone
 
+from apscheduler.events import EVENT_JOB_ERROR, EVENT_JOB_EXECUTED, EVENT_JOB_SUBMITTED
 from apscheduler.schedulers.background import BackgroundScheduler
 from sqlalchemy import func, select
 
 from app.core.db import SessionLocal
-from app.models.enums import AssetClass, Market
+from app.models.enums import AssetClass, Market, Source
 from app.models.quote import Quote
 from app.models.transaction import Transaction
-from app.services.backup import BackupError, create_backup
+from app.services.b3_calendar import is_session
+from app.services.b3_dividends import refresh_dividend_events
+from app.services.backup import BackupError, backup_exists_for, create_backup
 from app.services.cotahist import (
     CotahistError,
     br_tickers_from_open_positions,
-    close_watermark,
     expected_previous_session,
     fetch_cotahist,
+    missing_sessions,
     session_already_stored,
     store_cotahist_closes,
     store_cotahist_quotes,
-    weekdays_between,
 )
 from app.services.fx import get_usd_brl
+from app.services.history import store_treasury_closes
 from app.services.portfolio import compute_positions
 from app.services.quotes import (
     SAO_PAULO,
@@ -113,6 +132,14 @@ def refresh_quotes() -> None:
             quote = get_quote(
                 db, position.ticker, position.market, position.asset_class, live=True
             )
+            if (
+                quote is not None
+                and not quote.stale
+                and position.asset_class is AssetClass.fixed_income
+            ):
+                # The PU just read is that date's official close: land it
+                # (and any day missed before it) where the engine reads.
+                store_treasury_closes(db, position.ticker, quote.quote_date)
             if quote is not None:
                 if quote.stale:
                     served_stale += 1
@@ -151,10 +178,10 @@ def refresh_br_quotes_daily() -> None:
         if not tickers:
             logger.info("COTAHIST refresh skipped: no open Market.br positions")
             return
-        # Watermark BEFORE the main store: the catch-up below must see the
-        # gap the main fetch is about to close, or sessions between the old
-        # watermark and today (missed days, holidays aside) are never probed.
-        watermark = close_watermark(db)
+        # Gaps BEFORE the main store: the catch-up below must see the session
+        # the main fetch is about to close as missing too, so it is skipped
+        # by `stored_session` instead of probed twice.
+        missing = missing_sessions(db, expected)
         result = None
         if session_already_stored(db, tickers, expected):
             # Weekend/holiday: the cron fires daily, but the expected session
@@ -170,24 +197,34 @@ def refresh_br_quotes_daily() -> None:
                 logger.error("COTAHIST refresh failed: %s", exc)
             else:
                 written = store_cotahist_quotes(db, result)
+                if result.missing:
+                    logger.warning(
+                        "COTAHIST session %s: %d ticker(s) not priced by the "
+                        "pregão and left out: %s",
+                        result.session_date.isoformat(),
+                        len(result.missing),
+                        ", ".join(result.missing),
+                    )
 
         # Catch-up: the walk-back above only ever lands the NEWEST published
         # file, so a day with the app down/suspended would leave that
         # session's official close missing forever — and the yfinance
         # backfill is blocked from writing BR closes past the cutoff. Probe
-        # each candidate weekday exactly (no fallback); a failed download is
-        # a holiday or a not-yet-published file, logged and retried on the
-        # next run until the watermark passes it.
+        # each missing session exactly (no fallback; holidays are not
+        # candidates); a failed download is a not-yet-published file or a
+        # holiday the calendar does not know, logged and retried on every
+        # run — the warning is the prompt to fix b3_calendar.
         stored_session = result.session_date if result is not None else None
-        for session in weekdays_between(watermark, expected):
+        for session in missing:
             if session == stored_session:
                 continue
             try:
                 catchup = fetch_cotahist(tickers, on=session, max_fallback_days=0)
             except CotahistError as exc:
                 logger.warning(
-                    "COTAHIST catch-up %s: no usable file (%s) — holiday, not "
-                    "yet published, or parse failure; will retry next run",
+                    "COTAHIST catch-up %s: no usable file (%s) — not yet "
+                    "published, a holiday missing from b3_calendar, or parse "
+                    "failure; will retry next run",
                     session.isoformat(), exc,
                 )
                 continue
@@ -222,6 +259,12 @@ def refresh_br_stock_quotes_afternoon() -> None:
     morning's COTAHIST close until the next 06:00 job supersedes them.
     Strictly additive: a failed ticker is logged and skipped, a fully failed
     window writes nothing — either way the COTAHIST close keeps serving."""
+    today_sp = datetime.now(timezone.utc).astimezone(SAO_PAULO).date()
+    if not is_session(today_sp):
+        # The cron is mon-fri; on a holiday brapi would only repeat the
+        # previous close and spend quota on it.
+        logger.info("brapi afternoon refresh skipped: %s is a B3 holiday", today_sp)
+        return
     with SessionLocal() as db:
         transactions = db.execute(select(Transaction)).scalars().all()
         computed = compute_positions(transactions)
@@ -286,7 +329,11 @@ def reconcile_monthly_snapshots() -> None:
        day — on the first run of the new month that finds the app alive.
     2. Regenerate any COMPLETED month whose stored numbers are stale:
        a kind='close' row with date <= as_of, or a transaction dated up to
-       the month end, landed AFTER the snapshot was computed. This covers
+       the month end, landed AFTER the snapshot was computed — or the
+       photo was taken before the month ended (the manual button on the
+       19th, never moved: a month once read its 19th as "end of month",
+       about 5% away from the value on its last day). A completed month is
+       always regenerated AS OF ITS LAST DAY. This covers
        late imports (observed: +6d and +13d after June closed), manual
        corrections via the transactions API (the M2 case), price
        corrections in quotes, and the month-end close that lands the
@@ -335,12 +382,17 @@ def reconcile_monthly_snapshots() -> None:
                     Transaction.created_at > row.created_at,
                 ).limit(1)
             ).first() is not None
-            if not (close_stale or tx_stale):
+            early = row.as_of_date < month_end
+            if not (close_stale or tx_stale or early):
                 continue
             # Specific reason, not a generic "reconciler ran": exemplar +
             # count per condition, enough to understand months later why the
             # number moved without re-running the investigation.
             reasons = []
+            if early:
+                reasons.append(
+                    f"foto de {row.as_of_date.isoformat()} levada ao fim do mês"
+                )
             if close_stale:
                 n = db.execute(
                     select(func.count()).select_from(Quote).where(
@@ -379,7 +431,7 @@ def reconcile_monthly_snapshots() -> None:
                 )
             before_total = row.total_brl
             snapshot = generate_monthly_snapshot(
-                db, row.as_of_date,
+                db, month_end,
                 recompute_reason=("reconciler: " + "; ".join(reasons))[:200],
             )
             logger.info(
@@ -387,6 +439,56 @@ def reconcile_monthly_snapshots() -> None:
                 row.year_month, snapshot.recompute_reason,
                 before_total, snapshot.total_brl,
             )
+
+
+def refresh_announced_dividends() -> None:
+    with SessionLocal() as db:
+        totals = refresh_dividend_events(db)
+    if totals is None:
+        logger.info("Announced dividends refresh skipped: read less than 20h ago")
+        return
+    logger.info(
+        "Announced dividends refresh done: %d issuers read (%d failed), "
+        "%d new event(s), %d updated, %d withdrawn by B3",
+        totals["issuers"], totals["failed"], totals["new"], totals["updated"],
+        totals["removed"],
+    )
+
+
+def sync_binance() -> None:
+    from app.models.import_run import ImportRun
+    from app.services import binance_api
+
+    if not binance_api.configured():
+        logger.info("Binance sync skipped: no API key in backend/.env")
+        return
+    with SessionLocal() as db:
+        last = db.execute(
+            select(func.max(ImportRun.imported_at)).where(ImportRun.source == Source.binance)
+        ).scalar()
+        if last is not None:
+            last = last if last.tzinfo else last.replace(tzinfo=timezone.utc)
+            if datetime.now(timezone.utc) - last < timedelta(hours=20):
+                logger.info("Binance sync skipped: ran less than 20h ago")
+                return
+        try:
+            result = binance_api.sync(db)
+        except binance_api.BinanceApiError as exc:
+            logger.warning("Binance sync failed: %s", exc)
+            return
+    logger.info(
+        "Binance sync done: %d new, %d already known, %d reported",
+        result.imported, result.duplicates, len(result.skipped),
+    )
+
+
+def evaluate_alerts() -> None:
+    from app.api.alerts import run_evaluation
+
+    with SessionLocal() as db:
+        created = run_evaluation(db)
+    if created:
+        logger.info("Alerts: %d new", created)
 
 
 def daily_backup() -> None:
@@ -401,6 +503,43 @@ def daily_backup() -> None:
         result.total_backups,
         len(result.deleted),
     )
+    if result.mirror_error:
+        logger.warning("Backup mirror copy failed: %s", result.mirror_error)
+    elif result.mirror_path:
+        logger.info("Backup mirrored to %s", result.mirror_path)
+
+
+def startup_backup() -> None:
+    if backup_exists_for():
+        logger.info("Startup backup skipped: today's backup already exists")
+        return
+    daily_backup()
+
+
+# Every 5 minutes: a run line each would bury the daily jobs in ~576 lines a
+# day, and refresh_quotes already logs its own outcome every run. Failures
+# are still logged for these — APScheduler writes the traceback itself.
+QUIET_JOBS = frozenset({"refresh_quotes", "evaluate_alerts"})
+
+
+def _log_job_runs(scheduler: BackgroundScheduler) -> None:
+    """One line per finished run of every daily/startup job, so the journal
+    answers "did the 07:30 Binance read happen?" without opening the database.
+    A job that raises is logged by APScheduler (with traceback) at ERROR."""
+    started: dict[str, float] = {}
+
+    def on_submitted(event) -> None:
+        started[event.job_id] = time.monotonic()
+
+    def on_done(event) -> None:
+        t0 = started.pop(event.job_id, None)
+        if event.exception is not None or event.job_id in QUIET_JOBS:
+            return
+        elapsed = time.monotonic() - t0 if t0 is not None else 0.0
+        logger.info("Job %s finished in %.1fs", event.job_id, elapsed)
+
+    scheduler.add_listener(on_submitted, EVENT_JOB_SUBMITTED)
+    scheduler.add_listener(on_done, EVENT_JOB_EXECUTED | EVENT_JOB_ERROR)
 
 
 def create_scheduler() -> BackgroundScheduler:
@@ -417,6 +556,7 @@ def create_scheduler() -> BackgroundScheduler:
     scheduler.add_job(
         refresh_quotes,
         "interval",
+        id="refresh_quotes",
         minutes=REFRESH_MINUTES,
         # misfire_grace_time=None is a documented no-op for this job: the
         # next 5-minute tick is minutes away anyway; after a suspend the
@@ -427,6 +567,7 @@ def create_scheduler() -> BackgroundScheduler:
     scheduler.add_job(
         refresh_br_quotes_daily,
         "cron",
+        id="refresh_br_quotes_daily",
         hour=BR_QUOTES_HOUR_UTC,
         minute=BR_QUOTES_MINUTE_UTC,
         # Also once at startup: the cron instant is a lottery on a machine
@@ -439,6 +580,7 @@ def create_scheduler() -> BackgroundScheduler:
     scheduler.add_job(
         refresh_br_stock_quotes_afternoon,
         "cron",
+        id="refresh_br_stock_quotes_afternoon",
         day_of_week="mon-fri",
         hour=BR_AFTERNOON_HOUR_UTC,
         minute=BR_AFTERNOON_MINUTE_UTC,
@@ -451,6 +593,7 @@ def create_scheduler() -> BackgroundScheduler:
     scheduler.add_job(
         reconcile_monthly_snapshots,
         "cron",
+        id="reconcile_monthly_snapshots",
         hour=0,
         minute=30,
         # Same literal config that fixed the COTAHIST job: daily + at
@@ -460,9 +603,43 @@ def create_scheduler() -> BackgroundScheduler:
         next_run_time=datetime.now(timezone.utc),
     )
     scheduler.add_job(
+        refresh_announced_dividends,
+        "cron",
+        id="refresh_announced_dividends",
+        hour=10,  # 07:00 BRT, after the 06:00 COTAHIST job
+        minute=0,
+        # At startup too, like every job whose cron instant a sleeping
+        # machine can miss; the job itself skips when read recently.
+        next_run_time=datetime.now(timezone.utc),
+    )
+    scheduler.add_job(
+        sync_binance,
+        "cron",
+        id="sync_binance",
+        hour=10,
+        minute=30,  # 07:30 BRT
+        next_run_time=datetime.now(timezone.utc) + timedelta(minutes=2),
+    )
+    scheduler.add_job(
+        evaluate_alerts,
+        "interval",
+        id="evaluate_alerts",
+        minutes=REFRESH_MINUTES,
+        # A minute after startup, so the startup quote and COTAHIST runs
+        # land first and the first evaluation sees today's prices.
+        next_run_time=datetime.now(timezone.utc) + timedelta(minutes=1),
+    )
+    scheduler.add_job(
         daily_backup,
         "cron",
+        id="daily_backup",
         hour=0,
         minute=20,
     )
+    # The 00:20 cron alone never fired from 2026-08-18 to 2026-10-18: the
+    # WSL distro was rebooting every 5 minutes and no process lived through
+    # that instant. A one-shot run at startup closes the gap on the first
+    # opportunity (no trigger = run once, now).
+    scheduler.add_job(startup_backup, id="startup_backup")
+    _log_job_runs(scheduler)
     return scheduler

@@ -4,6 +4,7 @@ from decimal import Decimal
 from pydantic import BaseModel
 
 from app.models.enums import AssetClass, Custody, Indexer, Market
+from app.schemas.transactions import TransactionOut
 
 
 class PositionOut(BaseModel):
@@ -60,6 +61,195 @@ class HistoryPointOut(BaseModel):
 class PortfolioHistoryOut(BaseModel):
     points: list[HistoryPointOut]
     warnings: list[str]
+
+
+class ReturnWindowOut(BaseModel):
+    key: str  # "max" | "12m" | "month"
+    start: date
+    end: date
+    # Fractions (0-1), like every other _pct in the schema.
+    twr_pct: float
+    twr_annual_pct: float | None
+    irr_annual_pct: float | None
+    gain_brl: Decimal
+    net_contributions_brl: Decimal
+    # Same flows, same dates, in CDI: the patrimony it would be now and that
+    # book's TIR. None when CDI does not cover the window.
+    cdi_value_brl: Decimal | None = None
+    cdi_irr_annual_pct: float | None = None
+    # Gain over the money at work (Modified Dietz), the rate that goes with
+    # gain_brl; the one the month's change shows.
+    dietz_pct: float | None = None
+
+
+class ReturnSummaryOut(BaseModel):
+    windows: list[ReturnWindowOut]
+
+
+class HealthIssueOut(BaseModel):
+    key: str
+    severity: str  # "warning" (act on it) | "info" (known and accepted)
+    title: str
+    explanation: str
+    items: list[str]
+
+
+class DataHealthOut(BaseModel):
+    warnings: int  # items needing action
+    issues: list[HealthIssueOut]
+
+
+class AllocationAssetOut(BaseModel):
+    ticker: str
+    value_brl: Decimal
+    price_brl: Decimal | None
+    share_pct: Decimal | None
+    target_pct: Decimal | None
+    deviation_pct: Decimal | None
+    contribution_brl: Decimal | None
+    share_after_pct: Decimal | None
+
+
+class AllocationBucketOut(BaseModel):
+    key: str
+    label: str
+    value_brl: Decimal
+    weight_pct: Decimal | None
+    target_pct: Decimal | None
+    deviation_pct: Decimal | None
+    deviation_brl: Decimal | None
+    contribution_brl: Decimal
+    weight_after_pct: Decimal | None
+    deviation_after_pct: Decimal | None
+    has_asset_targets: bool
+    assets: list[AllocationAssetOut]
+
+
+class AllocationOut(BaseModel):
+    """Where the portfolio stands against the user's targets, and how a
+    contribution should be split to close the gap (contribution only: no
+    sale is ever suggested). Every _pct is a fraction 0-1."""
+
+    total_brl: Decimal
+    contribution_brl: Decimal
+    has_targets: bool
+    targets_updated_at: datetime | None
+    buckets: list[AllocationBucketOut]
+    warnings: list[str]
+
+
+class AllocationAssetTargetsIn(BaseModel):
+    bucket: str
+    # ticker -> fraction 0-1 of the bucket; empty clears the bucket's set.
+    targets: dict[str, Decimal]
+
+
+class AllocationTargetsIn(BaseModel):
+    # bucket -> fraction 0-1; empty clears the targets.
+    targets: dict[str, Decimal]
+
+
+class AnnouncedPaymentOut(BaseModel):
+    ticker: str
+    kind: str  # dividend | jcp | yield | other
+    record_date: date
+    payment_date: date | None
+    quantity: Decimal
+    rate: Decimal
+    gross_brl: Decimal
+    net_brl: Decimal
+
+
+class IncomeMonthOut(BaseModel):
+    month: str  # YYYY-MM
+    announced_brl: Decimal
+    projected_brl: Decimal
+
+
+class AssetIncomeOut(BaseModel):
+    ticker: str
+    asset_class: AssetClass
+    market: Market
+    currency: str
+    quantity: Decimal
+    received_12m: Decimal
+    projected_12m: Decimal
+    projected_12m_brl: Decimal
+    yield_on_cost_pct: Decimal | None
+    partial_history: bool
+
+
+class IncomeCalendarOut(BaseModel):
+    """What is declared and still to be paid (B3) and what the next twelve
+    months look like if each asset repeats its last twelve. All net of tax."""
+
+    as_of: date
+    events_read_at: datetime | None
+    usd_brl_rate: Decimal | None
+    announced_total_brl: Decimal
+    received_12m_brl: Decimal
+    projected_12m_brl: Decimal
+    announced: list[AnnouncedPaymentOut]
+    months: list[IncomeMonthOut]
+    assets: list[AssetIncomeOut]
+    warnings: list[str]
+
+
+class AssetPointOut(BaseModel):
+    date: date
+    close: Decimal | None
+    average_price: Decimal | None
+    quantity: Decimal
+    value_brl: Decimal
+
+
+class AssetTradeOut(BaseModel):
+    date: date
+    side: str  # "buy" | "sell"
+    quantity: Decimal
+    price: Decimal
+
+
+class AssetSplitOut(BaseModel):
+    date: date
+    ratio: Decimal
+
+
+class AssetDetailOut(BaseModel):
+    """One asset end to end. Amounts in the asset's currency unless the
+    field ends in _brl; `returns` (TWR, TIR, gain) is in BRL, FX included."""
+
+    ticker: str
+    asset_name: str | None
+    asset_class: AssetClass
+    market: Market
+    currency: str
+    institution: str | None
+    sector: str | None
+    is_open: bool
+    first_date: date
+    last_held: date | None
+    quantity: Decimal
+    average_price: Decimal
+    total_cost: Decimal
+    realized_pnl: Decimal
+    income_total: Decimal
+    income_12m: Decimal
+    quote_price: Decimal | None
+    quote_date: date | None
+    market_value: Decimal | None
+    unrealized_pnl: Decimal | None
+    unrealized_pct: Decimal | None
+    dy_12m_pct: Decimal | None
+    yield_on_cost_pct: Decimal | None
+    value_brl: Decimal
+    weight_pct: Decimal | None
+    returns: ReturnWindowOut | None
+    price_adjusted_by_source: bool
+    points: list[AssetPointOut]
+    trades: list[AssetTradeOut]
+    splits: list[AssetSplitOut]
+    transactions: list[TransactionOut]
 
 
 class ContributionMonthOut(BaseModel):
