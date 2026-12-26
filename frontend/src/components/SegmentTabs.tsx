@@ -1,50 +1,40 @@
-import type { Market, Segment } from '../api/client'
-import { MARKET_LABELS, formatMoney } from '../lib/format'
+import type { SegmentSummary } from '../api/client'
 
-export type SegmentFilter = 'all' | Market
+// Os mesmos nomes e recortes do menu: renda fixa é uma carteira própria.
+export type SegmentFilter = 'all' | 'br' | 'rf' | 'us' | 'crypto'
+
+const LABELS: Record<Exclude<SegmentFilter, 'all'>, string> = {
+  br: 'Brasil',
+  rf: 'Renda fixa',
+  us: 'EUA',
+  crypto: 'Cripto',
+}
 
 interface Props {
-  segments: Segment[]
-  totalBrl: string
+  summaries: SegmentSummary[]
   selected: SegmentFilter
   onSelect: (segment: SegmentFilter) => void
 }
 
-export default function SegmentTabs({ segments, totalBrl, selected, onSelect }: Props) {
-  const tabs: { value: SegmentFilter; label: string; total: string; count: number }[] = [
-    {
-      value: 'all',
-      label: 'Tudo',
-      total: totalBrl,
-      count: segments.reduce((sum, s) => sum + s.position_count, 0),
-    },
-    ...segments.map((segment) => ({
-      value: segment.market as SegmentFilter,
-      label: MARKET_LABELS[segment.market],
-      total: segment.total_brl,
-      count: segment.position_count,
-    })),
-  ]
-
+export default function SegmentTabs({ summaries, selected, onSelect }: Props) {
+  const held = (Object.keys(LABELS) as (keyof typeof LABELS)[]).filter((key) =>
+    summaries.some((s) => s.key === key && s.position_count > 0),
+  )
   return (
-    <div className="flex flex-wrap gap-2">
-      {tabs.map((tab) => (
+    <div role="group" aria-label="Carteira" className="flex flex-wrap gap-1">
+      {(['all', ...held] as SegmentFilter[]).map((value) => (
         <button
-          key={tab.value}
+          key={value}
           type="button"
-          onClick={() => onSelect(tab.value)}
-          className={`rounded-lg border px-4 py-2 text-left transition-colors ${
-            selected === tab.value
-              ? 'border-sky-500 bg-sky-500/10'
-              : 'border-slate-800 bg-slate-900 hover:border-slate-600'
+          aria-pressed={selected === value}
+          onClick={() => onSelect(value)}
+          className={`rounded-md px-3 py-1.5 text-sm ${
+            selected === value
+              ? 'bg-slate-700 text-slate-100'
+              : 'text-slate-400 hover:bg-slate-800'
           }`}
         >
-          <span className="block text-xs text-slate-400">
-            {tab.label} · {tab.count} {tab.count === 1 ? 'posição' : 'posições'}
-          </span>
-          <span className="block text-sm font-medium tabular-nums">
-            {formatMoney(tab.total)}
-          </span>
+          {value === 'all' ? 'Tudo' : LABELS[value]}
         </button>
       ))}
     </div>

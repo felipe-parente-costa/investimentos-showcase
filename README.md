@@ -1,35 +1,34 @@
-# Lastro — plataforma pessoal de consolidação de investimentos
+# Lastro: plataforma pessoal de consolidação de investimentos
 
-> **⚠️ Todos os dados exibidos neste repositório (screenshots, banco demo, script de
-> carga) são fictícios e gerados por script.** Nenhuma transação, posição ou valor
-> aqui corresponde a uma carteira real. Este é um repositório-vitrine da versão demo;
-> o histórico de desenvolvimento vive em um repositório privado.
+> **⚠️ Todos os dados deste repositório (imagens, demonstração, script de carga) são
+> fictícios e gerados por script.** Nenhuma transação, posição ou valor corresponde a
+> uma carteira real. Este é o repositório-vitrine; o desenvolvimento acontece em um
+> repositório privado.
 
 > **[Ver a demonstração ao vivo →](https://felipe-parente-costa.github.io/investimentos-showcase/)**
-> Uma cópia congelada da plataforma, com **dados sintéticos** gerados por script
-> (semente fixa), publicada como página estática: sem backend, sem banco e sem
-> nenhuma rota de escrita. Os tickers são de empresas reais que **não** compõem a
-> carteira de ninguém; todos os valores são fabricados.
+> Uma cópia congelada da plataforma, publicada como página estática: sem backend, sem
+> banco e sem nenhuma rota de escrita. Os ativos e os preços são públicos e reais, para
+> que os retornos sejam os que o mercado de fato deu; a composição da carteira, as
+> quantidades, as datas e os proventos são sorteados por um script de semente fixa.
 
-Aplicação web **pessoal, single-user** que consolida investimentos de três fontes —
-B3 (extrato de Movimentação), Avenue (extrato CSV) e Binance (exports de trade/order
-history) — em um dashboard único: patrimônio consolidado em BRL, seções EUA e cripto
-em USD nativo, renda (dividendos/JCP/rendimentos), dividend yield 12m por posição e
-da carteira, rentabilidade pela **TIR** (o que o dinheiro de fato rendeu) ao lado do
-TWR contra benchmarks (CDI, IBOV, S&P 500, BTC, IPCA+6 e Dólar+5) e de uma régua "os
-mesmos aportes no CDI", uma seção de risco completa (volatilidade, VaR/CVaR, drawdown,
-betas, concentração, correlação e um plano risco × retorno), CAPM, página por ativo,
-agenda e projeção de proventos, alocação-alvo com sugestão de aporte, alertas e
-relatórios por ano e por mês.
+O Lastro é uma aplicação web **pessoal, de um usuário só**, que junta em um lugar os
+investimentos de três fontes: B3 (extrato de Movimentação), Avenue (extrato CSV) e
+Binance (exports ou API somente leitura). O extrato entra como saiu da corretora e o
+sistema calcula o resto: posições, preço médio nas convenções brasileiras (incluindo
+eventos corporativos e empréstimo de ações), proventos, evolução do patrimônio,
+rentabilidade e risco. Reimportar o mesmo arquivo não duplica nada, e as cotações, o
+relatório mensal e o backup rodam sozinhos.
 
-A ideia central é **automatizar a vida do investidor**: você arrasta o extrato
-exportado da corretora/exchange e a plataforma calcula tudo sozinha — posições, preço
-médio (nas convenções brasileiras, incluindo eventos corporativos e empréstimo de
-ativos da B3), renda, curva de patrimônio e rentabilidade. Reimportar o mesmo arquivo
-nunca duplica nada, cotações se atualizam sozinhas em background (COTAHIST diário para
-B3, 5 em 5 minutos para EUA/cripto/Tesouro), e relatório mensal e backup são
-automáticos. Zero digitação de transação no dia a dia; a entrada manual existe só para
-ajustes e correções auditáveis.
+Ele responde, nesta ordem, às perguntas que um investidor faz:
+
+- **Quanto tenho, e quanto rendeu?** Patrimônio em reais, retorno pela TIR ao lado do
+  que os mesmos aportes teriam dado no CDI, e retorno real, descontado o IPCA.
+- **De onde veio o resultado?** O ganho separado em preço, vendas, proventos, dólar e
+  custos, com as partes somando exatamente o total.
+- **O que pode dar errado?** Queda máxima, perda de um dia ruim, cenários de estresse,
+  concentração e correlação.
+- **Para onde vai o próximo aporte?** Metas por segmento, sugestão que nunca manda
+  vender, projeção de longo prazo e fronteira eficiente.
 
 | | |
 |---|---|
@@ -39,58 +38,57 @@ ajustes e correções auditáveis.
 | **Cotações** | COTAHIST/B3 (fechamento oficial) · yfinance · Binance REST · PTAX/Bacen · Tesouro Transparente |
 | **Proventos** | Suplemento público de proventos da B3 (anunciados) · razão próprio (projeção) |
 
-## Screenshots (instância demo, dados sintéticos)
+## Telas
 
-| Dashboard | Brasil |
+| Visão geral | Desempenho |
 |---|---|
-| ![Dashboard](docs/screenshots/dashboard.png) | ![Brasil](docs/screenshots/brasil.png) |
+| ![Visão geral](docs/screenshots/dashboard.png) | ![Desempenho](docs/screenshots/desempenho.png) |
 
-| EUA (USD nativo) | Cripto (custódia hot/cold) |
+| Tema claro "Porto" | No celular |
 |---|---|
-| ![EUA](docs/screenshots/eua.png) | ![Cripto](docs/screenshots/cripto.png) |
+| ![Tema claro](docs/screenshots/claro.png) | <img src="docs/screenshots/celular.png" alt="Visão geral no celular" width="300"> |
 
-| Renda Fixa | Lançamentos |
+**Risco:** a tela abre com uma frase em português corrente e três respostas (a maior
+queda, o que acontece se o mercado virar e de onde vem o risco). Volatilidade, Sharpe,
+VaR e beta continuam lá, um clique adiante.
+
+| Resumo | Contra o mercado |
 |---|---|
-| ![Renda Fixa](docs/screenshots/renda-fixa.png) | ![Lançamentos](docs/screenshots/lancamentos.png) |
+| ![Risco](docs/screenshots/risco.png) | ![Risco contra o mercado](docs/screenshots/risco-mercado.png) |
 
-**Risco — terminal de risco da carteira consolidada:** volatilidade, Sharpe/Sortino,
-drawdown (magnitude e duração), VaR/CVaR com seletor de horizonte (1 dia, 1 semana,
-1 mês), betas, concentração, contribuição de risco por setor e cenários de estresse.
-Um gráfico **Risco × Retorno** põe ativos, setores, segmentos, a carteira e os
-benchmarks no mesmo plano volatilidade × retorno, e o bloco **contra o benchmark**
-reporta captura de alta/baixa, batting average, retorno ativo, tracking error e
-information ratio contra IBOV e S&P 500.
+**Planejamento:** metas com sugestão de aporte e projeção por simulação.
 
-![Risco](docs/screenshots/risco.png)
-
-**Página do ativo** — preço contra o preço médio com as compras e vendas marcadas,
-TIR e TWR do papel, proventos por ano e os lançamentos; abre de qualquer ticker na
-plataforma.
-
-![Ativo](docs/screenshots/ativo.png)
-
-**Proventos — o que já foi anunciado e o que vem:** agenda dos pagamentos anunciados à
-B3 (quantidade na data-com × valor por cota, líquido de imposto) e projeção de 12 meses
-pelo que cada ativo pagou nos últimos 12.
-
-![Proventos](docs/screenshots/proventos.png)
-
-| Alocação (metas e sugestão de aporte) | Alertas |
+| Metas e aporte | Projeção |
 |---|---|
-| ![Alocação](docs/screenshots/alocacao.png) | ![Alertas](docs/screenshots/alertas.png) |
+| ![Planejamento](docs/screenshots/planejamento.png) | ![Projeção](docs/screenshots/projecao.png) |
 
-**Mercado — indicadores externos como contexto**, nunca como gatilho de compra/venda.
+**Proventos e página do ativo:** o que já foi anunciado, o que se projeta e o que já
+caiu na conta; e o preço de cada papel contra o preço médio, com as compras marcadas.
 
-![Mercado](docs/screenshots/mercado.png)
+| Proventos | Ativo |
+|---|---|
+| ![Proventos](docs/screenshots/proventos.png) | ![Ativo](docs/screenshots/ativo.png) |
 
-**Importar — o coração da automação:** arraste o arquivo exportado da fonte e pronto.
+<details>
+<summary>Mais telas: Brasil, EUA, Cripto, Renda Fixa, Mercado, Lançamentos e Alertas</summary>
 
-![Importar](docs/screenshots/importar.png)
+| Brasil | EUA, em dólar |
+|---|---|
+| ![Brasil](docs/screenshots/brasil.png) | ![EUA](docs/screenshots/eua.png) |
 
-**Modo claro "Papel"** — toggle no header, tokens próprios calibrados para a nova
-superfície (não um espelho mecânico do escuro), paleta de dados revalidada por script.
+| Cripto, por custódia | Renda Fixa |
+|---|---|
+| ![Cripto](docs/screenshots/cripto.png) | ![Renda Fixa](docs/screenshots/renda-fixa.png) |
 
-![Papel](docs/screenshots/papel.png)
+| Mercado | Lançamentos |
+|---|---|
+| ![Mercado](docs/screenshots/mercado.png) | ![Lançamentos](docs/screenshots/lancamentos.png) |
+
+| Alertas |
+|---|
+| ![Alertas](docs/screenshots/alertas.png) |
+
+</details>
 
 ## Decisões técnicas de destaque
 
@@ -126,11 +124,35 @@ dia seguinte. A projeção de 12 meses reescala o que cada ativo pagou pela quan
 hoje, sem contar desdobramento como aumento de posição. Só ativos da B3: não há agenda
 gratuita e confiável para os EUA, então a tela diz isso em vez de inventar.
 
+**De onde veio o resultado, com conta que fecha.** O ganho do período é repartido em
+preço, vendas, proventos, dólar e custos, um ativo por vez e sobre os mesmos fluxos do
+motor de retorno, então a soma das partes é o próprio ganho, por construção
+(`app/services/attribution.py`). O que sobra de ajustes manuais do livro aparece em
+linha própria, "sem explicação", em vez de ser diluído no preço: se essa linha crescer,
+há um lançamento a conferir.
+
+**Retorno real pela razão das taxas.** O desconto da inflação é a TIR da carteira
+dividida pela TIR dos mesmos aportes corrigidos pelo IPCA, não a subtração das duas.
+
 **Alocação-alvo que nunca sugere vender.** Metas por segmento (e, dentro dele, por
 ativo); o aporte digitado vai primeiro para o mais abaixo da meta, e quando vários estão
 abaixo todos terminam à mesma distância (`app/services/allocation.py`). Alertas de
 preço, de desvio da meta, de proventos e de problemas nos dados aparecem uma vez, como
-pop-up, quando a condição começa — e de novo só se ela parar e voltar.
+pop-up, quando a condição começa, e de novo só se ela parar e voltar.
+
+**Projeção honesta com pouco histórico.** A simulação de longo prazo sorteia meses que
+de fato aconteceram, e a fronteira eficiente respeita um teto por classe
+(`app/services/planning.py`). O retorno esperado padrão é o estimador de Bayes-Stein
+(Jorion, 1986), que aproxima as classes umas das outras: com dois anos de dados, a média
+crua mandaria o dinheiro todo para a classe que subiu por último. Os valores futuros são
+arredondados e a tela informa o tamanho da amostra.
+
+**Conferência contra a nota da corretora.** O extrato da B3 não conta tudo: ele omite a
+venda de uma ação que está emprestada e registra como "venda" uma simples saída para
+empréstimo. Sem dinheiro no extrato da corretora, a venda não existiu; com dinheiro que
+as compras do dia não explicam, falta uma. A correção entra como lançamento manual
+marcado, e o razão mostra por padrão só o que o usuário de fato fez, com a contagem dos
+ajustes ocultos (`app/services/adjustments.py`).
 
 **Dados auditáveis contra a fonte oficial.** Fechamentos da B3 são conferíveis contra o
 COTAHIST anual; o desdobramento vale no dia em que o preço muda, não no dia em que a B3
@@ -153,25 +175,34 @@ reclassificar um ativo e reimportar recria as linhas com a classe corrigida sem
 duplicar. Linhas importadas nunca são editadas — correções são transações manuais
 adicionais, auditáveis.
 
+**Fotos mensais que sabem quando ficaram velhas.** Cada mês encerrado guarda a impressão
+digital dos lançamentos até o seu último dia. Corrigir ou apagar um lançamento antigo
+refaz os meses afetados na passada seguinte; o mês corrente nunca é gravado, é calculado
+a cada pedido.
+
+**SQLite sem tela travada.** O banco roda em WAL, então o backup lê enquanto o agendador
+grava. Os pedidos que abrem o banco esperam numa fila do próprio event loop, e não
+ocupando threads, o que evita que uma tela com vários gráficos esgote o servidor
+(`app/core/db.py`).
+
 **Dinheiro nunca é float.** `Decimal` no Python, `NUMERIC` no banco, string no JSON,
 `Intl.NumberFormat('pt-BR')` no frontend.
 
-**Design system próprio, com paleta validada por script — em dois temas.** Identidade
-"Ledger": dark quente (grafite, não o slate azulado default), latão como única cor de
-marca (botões com texto escuro por contraste — 6,8:1), Inter para UI/dados e serifa de
-display em exatamente três papéis (wordmark, número-herói, título de página). Cor é
-sistêmica (`src/lib/colors.ts` é fonte única): a paleta categórica dos gráficos foi
-**validada por script contra daltonismo** (separação protan/deutan ΔE ≥ 8 nos pares
-adjacentes, contraste ≥ 3:1 sobre a superfície) — a ordem das cores é o mecanismo de
-segurança, não estética. Verde/vermelho são reservados à semântica ganho/perda;
-benchmarks tracejados usam a versão clara do matiz da seção que referenciam. O modo
-claro "Papel" (toggle no header) **não é um espelho automático do escuro**: cada token
-de texto/borda foi calibrado contra a nova superfície com a mesma tolerância de
-contraste por papel que o escuro já usava, e a paleta categórica foi revalidada pelo
-mesmo script contra o novo fundo (dois matizes precisaram escurecer para manter
-contraste ≥ 3:1; os outros passaram sem ajuste). Os tokens compilam para CSS custom
-properties reais (Tailwind v4) — a troca de tema não exige nenhuma mudança nos
-componentes que os consomem.
+**Uma cor por categoria, validada por script em dois temas.** Só carteira e classe de
+ativo têm cor (`src/lib/colors.ts` é a fonte única), e a cor é a mesma em todas as
+telas. País, setor e moeda são neutros, com o nome ao lado. A paleta foi medida com
+**todos** os pares, não só os vizinhos, contra daltonismo e contraste, nos temas escuro
+("Ledger", grafite quente com latão) e claro ("Porto", azul com cartões creme), cada um
+calibrado para a própria superfície. Verde e vermelho pertencem só a ganho e perda: um
+VaR ou uma correlação negativa não são prejuízo e não usam essas cores. Os tokens
+compilam para propriedades CSS, então trocar de tema não mexe em nenhum componente.
+
+**Cada tela responde a uma pergunta.** A visão geral tem um número por cartão e nenhum
+gráfico; o período é escolhido uma vez por tela, vale para tudo o que está nela e fica
+no endereço (`#/risco?p=6M`). Alocação é barra, não rosca, porque comprimento se compara
+e ângulo não. Listas abrem agrupadas e fechadas, a tabela troca de conjunto de colunas
+em vez de rolar para o lado, e cada indicador tem um botão "i" com o que é, a conta e a
+fonte, que funciona no toque.
 
 **Dividend yield honesto entre moedas.** DY 12m = renda móvel de 12 meses ÷ valor de
 mercado, **numerador e denominador na moeda nativa da posição** — o percentual vale
@@ -191,14 +222,6 @@ uma regra editorial estrita: sem rótulo de compra/venda, sem "barato/caro" — 
 semântica só nas setas de variação. Cada fonte tem cache próprio e falha de forma
 independente (mostra "—" sem derrubar a seção), com a fonte e a data sempre visíveis
 no rodapé de cada card.
-
-**Lista de posições: mesmo agrupador, dados ao vivo e históricos.** Cada cabeçalho de
-grupo (Ações, FIIs, Renda Fixa por indexador...) mostra uma sparkline da tendência do
-grupo nos últimos meses de snapshot — usando exatamente a mesma função de agrupamento
-da visão ao vivo, aplicada aos dados históricos congelados (a assinatura foi estreitada
-para o subconjunto de campos comum a ambos os formatos, sem duplicar lógica). Avatares
-de ticker coloridos pela classe do ativo, cabeçalho fixo na lista plana e relatório
-mensal com uma frase-resumo gerada dos dados já exibidos completam o conjunto.
 
 **Seção de risco construída sobre séries já existentes.** O motor
 (`app/services/risk.py`) não recalcula nada do zero: consome o índice de TWR diário da
@@ -262,6 +285,7 @@ uv run python scripts/generate_demo_data.py --dry-run     # inspecionar
 uv run python scripts/generate_demo_data.py               # carregar via API
 #    (carrega também metas de alocação e regras de alerta fictícias;
 #    --planning-only refaz só essa parte numa demo existente)
+#    Os preços vêm de scripts/demo_prices.json, fechamentos públicos.
 
 # 3. Frontend (proxy apontando para a demo)
 cd frontend
@@ -285,14 +309,16 @@ backend/
     services/     # portfolio engine, quotes, fx, lending, TWR, relatórios
     jobs/         # APScheduler (cotações, snapshot mensal, backup)
   scripts/
-    generate_demo_data.py   # gerador dos dados fictícios desta demo
+    generate_demo_data.py     # gerador dos dados fictícios desta demo
+    refresh_demo_prices.py    # atualiza os fechamentos públicos usados por ele
+    prerender_static_demo.py  # congela a API nos arquivos da página publicada
 frontend/
   src/            # React + TS; client de API tipado em src/api
 ```
 
 ## O que ficou de fora da vitrine
 
-A suíte de testes do projeto real (30+ arquivos, incluindo testes de parser contra
-extratos reais) não acompanha esta demo justamente por depender dessas fixtures. Os parsers estão no código (`app/parsers/`) e a tela **Importar** funciona —
-mas sem arquivos de extrato para alimentá-la, o caminho demonstrado aqui é a API de
-transações manuais.
+A suíte de testes do projeto (quase 800 testes, vários contra extratos reais) não
+acompanha a vitrine justamente por depender dessas fixtures. Os parsers estão no código
+(`app/parsers/`), e a importação funciona ao rodar o projeto localmente; na página
+publicada, que não tem servidor, o envio de arquivos fica desligado.

@@ -1,7 +1,8 @@
 import { useMemo } from 'react'
 import { Bar, BarChart, Cell, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts'
 import type { RiskPoint } from '../api/client'
-import { formatPercent } from '../lib/format'
+import { formatPercent, minus } from '../lib/format'
+import Info from './Info'
 import { SkeletonChart } from './Skeleton'
 
 const BINS = 24
@@ -70,15 +71,17 @@ export default function ReturnHistogram({ returns, error, skewness, kurtosisExce
         </div>
         <div className="flex gap-4 text-xs text-slate-400">
           <span>
-            Assimetria:{' '}
+            Assimetria
+            <Info term="assimetria" />{' '}
             <span className="tabular-nums text-slate-200">
-              {skewness != null ? pctFormatter.format(skewness) : '—'}
+              {skewness != null ? minus(pctFormatter.format(skewness)) : '—'}
             </span>
           </span>
           <span>
-            Curtose (excesso):{' '}
+            Curtose
+            <Info term="curtose" />{' '}
             <span className="tabular-nums text-slate-200">
-              {kurtosisExcess != null ? pctFormatter.format(kurtosisExcess) : '—'}
+              {kurtosisExcess != null ? minus(pctFormatter.format(kurtosisExcess)) : '—'}
             </span>
           </span>
         </div>
@@ -92,7 +95,7 @@ export default function ReturnHistogram({ returns, error, skewness, kurtosisExce
               <XAxis
                 dataKey="mid"
                 tickFormatter={(value: number) => formatPercent(value)}
-                tick={{ fill: 'var(--color-slate-500)', fontSize: 11 }}
+                tick={{ fill: 'var(--color-slate-500)', fontSize: 12 }}
                 axisLine={{ stroke: 'var(--color-slate-700)' }}
                 tickLine={false}
                 minTickGap={32}

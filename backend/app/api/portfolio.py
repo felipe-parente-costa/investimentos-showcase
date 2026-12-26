@@ -14,6 +14,9 @@ from app.schemas.portfolio import (
     AllocationOut,
     AllocationAssetTargetsIn,
     AllocationTargetsIn,
+    AttributionOut,
+    AttributionPartsOut,
+    AttributionRowOut,
     DataHealthOut,
     AssetDetailOut,
     CapmOut,
@@ -26,6 +29,7 @@ from app.schemas.portfolio import (
     HistoryPointOut,
     IncomeCalendarOut,
     IndexerSliceOut,
+    ListedAssetOut,
     InstitutionSliceOut,
     PerformanceOut,
     PerformancePointOut,
@@ -50,6 +54,7 @@ from app.schemas.portfolio import (
     StressScenarioOut,
     UsdBrlMarketOut,
 )
+from app.services.adjustments import adjustment_ids
 from app.services.allocation import (
     BUCKETS,
     Holding,
@@ -61,14 +66,16 @@ from app.services.allocation import (
 )
 from app.services.asset_detail import build_asset_detail
 from app.services.backup import backup_status
-from app.services.data_health import DataHealth, build_data_health
+from app.services.data_health import DataHealth, build_data_health, readable
 from app.services.freshness import ledger_freshness
 from app.services.assets import get_asset_meta
+from app.services.asset_list import list_assets
+from app.services.attribution import PARTS, AttributionRow, Parts, build_attribution
 from app.services.benchmarks import build_performance
 from app.services.capm import build_capm
 from app.services.correlation import build_correlation
 from app.services.fx import FxResult, get_usd_brl
-from app.services.history import Granularity, build_patrimony_history
+from app.services.history import Granularity, build_patrimony_history, today_sp
 from app.services.portfolio import Position, compute_positions
 from app.services.quotes import (
     get_crypto_usd_quote,
@@ -81,6 +88,14 @@ from app.services.income_calendar import build_income_calendar
 from app.services.indexer import resolve_indexer
 from app.services.irr import build_return_summary
 from app.services.returns import build_returns
+from app.schemas.planning import DcaOut, FrontierOut, ProjectionOut
+from app.services.planning import (
+    DEFAULT_MAX_WEIGHT,
+    DEFAULT_PATHS,
+    build_dca,
+    build_frontier,
+    build_projection,
+)
 from app.services.risk import build_risk
 from app.services.segments import SegmentRow, aggregate_segments, segment_of
 from app.services.tesouro import parse_bond_ticker
@@ -102,6 +117,7 @@ def get_portfolio_history(
                 date=p.date,
                 total_brl=_cents(p.total_brl),
                 twr_index=p.twr_index.quantize(Decimal("0.0001")),
+                contributed_brl=_cents(p.contributed_brl),
             )
             for p in result.points
         ],
@@ -119,15 +135,23 @@ def get_portfolio_contributions(
     date — same get_usd_brl source the USD cost basis uses — never today's
     rate. A date with no FX available excludes that row from the sum (the
     same silent fallback _income_summary applies) instead of failing the call.
+    Ledger adjustments (see services/adjustments.py) are left out.
     """
     months = max(1, min(months, 120))
-    today = datetime.now(timezone.utc).date()
+    today = today_sp()
     # Months counted on one axis (year * 12 + month), so the year borrows
     # exactly when the month wraps. Deriving the two separately got the year
     # wrong whenever the window started in January or ended in one: in
     # December the 24 months ran Jan 2024..Dec 2025, missing the whole
     # current year.
+    transactions = db.execute(select(Transaction)).scalars().all()
     first = today.year * 12 + (today.month - 1) - (months - 1)
+    # Never before the ledger begins: a long window would open with years of
+    # empty months.
+    begins = min((tx.date for tx in transactions), default=None)
+    if begins is not None:
+        first = max(first, begins.year * 12 + begins.month - 1)
+    months = today.year * 12 + today.month - first
     start = date(first // 12, first % 12 + 1, 1)
 
     buckets: dict[str, dict[str, Decimal]] = {}
@@ -159,10 +183,13 @@ def get_portfolio_contributions(
         rate = rates[tx.date]
         return amount * rate if rate is not None else None
 
-    transactions = db.execute(
-        select(Transaction).where(Transaction.date >= start)
-    ).scalars().all()
+    # Bookkeeping legs are not money put in: a loan return undone by a
+    # purchase of minus the same lot, or one half of a rounding pair, made
+    # the month read below zero.
+    adjustments = adjustment_ids(transactions)
     for tx in transactions:
+        if tx.date < start or tx.id in adjustments:
+            continue
         bucket = buckets.get(f"{tx.date.year:04d}-{tx.date.month:02d}")
         if bucket is None:
             continue
@@ -267,6 +294,18 @@ def get_portfolio_returns(
     )
 
 
+@router.get("/assets", response_model=list[ListedAssetOut])
+def get_portfolio_assets(db: Session = Depends(get_db)) -> list[ListedAssetOut]:
+    """Every asset ever held, open first; reads the ledger only."""
+    listed = []
+    for asset in list_assets(db):
+        out = ListedAssetOut.model_validate(asset, from_attributes=True)
+        out.realized_pnl = _cents(asset.realized_pnl)
+        out.income = _cents(asset.income)
+        listed.append(out)
+    return listed
+
+
 @router.get("/asset", response_model=AssetDetailOut)
 def get_portfolio_asset(ticker: str, db: Session = Depends(get_db)) -> AssetDetailOut:
     """One asset end to end: position, income, return (TWR and TIR, in BRL)
@@ -276,6 +315,8 @@ def get_portfolio_asset(ticker: str, db: Session = Depends(get_db)) -> AssetDeta
     if detail is None:
         raise HTTPException(status_code=404, detail="Ativo sem lançamentos.")
     out = AssetDetailOut.model_validate(detail, from_attributes=True)
+    for tx in out.transactions:
+        tx.is_adjustment = tx.id in detail.adjustment_ids
     if out.returns is not None:
         out.returns.gain_brl = _cents(out.returns.gain_brl)
         out.returns.net_contributions_brl = _cents(out.returns.net_contributions_brl)
@@ -412,10 +453,53 @@ def get_portfolio_returns_summary(db: Session = Depends(get_db)) -> ReturnSummar
                 net_contributions_brl=_cents(w.net_contributions_brl),
                 cdi_value_brl=_cents(w.cdi_value_brl) if w.cdi_value_brl is not None else None,
                 cdi_irr_annual_pct=w.cdi_irr_annual_pct,
+                ipca_value_brl=_cents(w.ipca_value_brl) if w.ipca_value_brl is not None else None,
+                ipca_irr_annual_pct=w.ipca_irr_annual_pct,
+                real_irr_annual_pct=w.real_irr_annual_pct,
+                ipca_month=w.ipca_month,
                 dietz_pct=w.dietz_pct,
             )
             for w in build_return_summary(db, live_total)
         ]
+    )
+
+
+@router.get("/attribution", response_model=AttributionOut | None)
+def get_portfolio_attribution(
+    period: str = "1A", db: Session = Depends(get_db)
+) -> AttributionOut | None:
+    """The window's gain split into price, sales, income, dollar and costs,
+    by asset and by portfolio. Closes on the same live patrimony as
+    /returns-summary, so both show one gain."""
+    live: dict[str, Decimal] = {}
+    for position in get_portfolio(db).positions:
+        if position.market_value_brl is not None:
+            live[position.ticker] = live.get(position.ticker, ZERO) + position.market_value_brl
+    result = build_attribution(db, period, live)
+    if result is None:
+        return None
+
+    def cents(parts: Parts) -> dict[str, Decimal]:
+        # The gain is the sum of the rounded parts, so the column adds up.
+        rounded = {name: _cents(getattr(parts, name)) for name in PARTS}
+        return {**rounded, "gain_brl": sum(rounded.values(), ZERO)}
+
+    def row(entry: AttributionRow) -> AttributionRowOut:
+        return AttributionRowOut(
+            key=entry.key,
+            label=entry.label,
+            section=entry.section,
+            is_open=entry.is_open,
+            **cents(entry.parts),
+        )
+
+    return AttributionOut(
+        period=result.period,
+        start=result.start,
+        end=result.end,
+        total=AttributionPartsOut(**cents(result.total)),
+        sections=[row(entry) for entry in result.sections],
+        assets=[row(entry) for entry in result.assets],
     )
 
 
@@ -535,8 +619,74 @@ def get_portfolio_risk(
             if result.fixed_income is not None
             else None
         ),
-        warnings=result.warnings,
+        warnings=[readable(warning) for warning in result.warnings],
     )
+
+
+@router.get("/frontier", response_model=FrontierOut)
+def get_portfolio_frontier(
+    method: str = "shrunk",
+    max_weight: float = Query(DEFAULT_MAX_WEIGHT, ge=0.2, le=1.0),
+    er_br_stocks: float | None = None,
+    er_fii: float | None = None,
+    er_rf: float | None = None,
+    er_us: float | None = None,
+    er_crypto: float | None = None,
+    db: Session = Depends(get_db),
+) -> FrontierOut:
+    """Long-only efficient frontier over the five allocation classes, with
+    minimum variance, risk parity, maximum Sharpe (vs CDI) and the current
+    and target books. `method=shrunk` (default) uses Bayes-Stein expected
+    returns, `historical` the raw sample means; `er_<class>` overrides a
+    class's expected annual return (fraction) with the caller's own."""
+    overrides = {
+        key: value
+        for key, value in (
+            ("br_stocks", er_br_stocks),
+            ("fii", er_fii),
+            ("rf", er_rf),
+            ("us", er_us),
+            ("crypto", er_crypto),
+        )
+        if value is not None
+    }
+    return FrontierOut.model_validate(build_frontier(db, method, max_weight, overrides))
+
+
+@router.get("/projection", response_model=ProjectionOut)
+def get_portfolio_projection(
+    years: int = Query(10, ge=1, le=40),
+    monthly: Decimal | None = Query(None, ge=0),
+    allocation: str = "target",
+    expected_return: float | None = Query(None, gt=-0.5, lt=1.0),
+    cdi_annual: float | None = Query(None, ge=0, lt=1.0),
+    paths: int = Query(DEFAULT_PATHS, ge=100, le=20000),
+    db: Session = Depends(get_db),
+) -> ProjectionOut:
+    """Monte Carlo of the patrimony `years` ahead with a monthly
+    contribution (default: the last 12 months' net new money / 12), against
+    the same contributions in CDI (default: the trailing 12-month CDI).
+    Months are drawn from the allocation's own history, recentred on the
+    expected return (default: Bayes-Stein, as in /frontier). Seeded, so the
+    same inputs give the same answer."""
+    return ProjectionOut.model_validate(
+        build_projection(db, years, monthly, allocation, expected_return, cdi_annual, paths)
+    )
+
+
+@router.get("/dca", response_model=DcaOut)
+def get_portfolio_dca(
+    installments: str = "3,6,12", db: Session = Depends(get_db)
+) -> DcaOut:
+    """Lump sum x parcelado over every start day in each class's history
+    (and the target mix), the waiting cash earning CDI. `installments` is a
+    comma-separated list of monthly installment counts (2-24)."""
+    counts = sorted(
+        {int(n) for n in installments.split(",") if n.strip().isdigit() and 2 <= int(n) <= 24}
+    )
+    if not counts:
+        raise HTTPException(status_code=422, detail="installments: informe de 2 a 24 parcelas")
+    return DcaOut.model_validate(build_dca(db, tuple(counts)))
 
 
 @router.get("", response_model=PortfolioOut)
@@ -769,7 +919,7 @@ def _build_position(
     if quote is None:
         if position.asset_class is not AssetClass.fixed_income:
             warnings.append(
-                f"{position.ticker}: no quote available; position valued at cost"
+                f"{position.ticker}: sem cotação em nenhuma fonte; valorado a custo"
             )
         elif parse_bond_ticker(position.ticker) is not None:
             # A Tesouro Direto bond we could not price (source down or no
@@ -864,7 +1014,9 @@ def _income_summary(db: Session, transactions: list[Transaction]) -> IncomeSumma
     contributions. The per-ticker map is kept in the payment's currency,
     so it never loses rows to missing FX.
     """
-    today = datetime.now(timezone.utc).date()
+    # Not the UTC date: on 31 December after 21:00 it is already next year
+    # and the year's income would read zero.
+    today = today_sp()
     year_start = date(today.year, 1, 1)
     twelve_months_ago = today - timedelta(days=365)
     cutoff = min(year_start, twelve_months_ago)
@@ -913,10 +1065,10 @@ def _to_brl(
         if fx is not None:
             return amount * fx.rate
         warnings.append(
-            f"{ticker}: USD/BRL rate unavailable; excluded from BRL total"
+            f"{ticker}: sem câmbio USD/BRL; fora do total em R$"
         )
         return None
-    warnings.append(f"{ticker}: no FX source for {currency}; excluded from BRL total")
+    warnings.append(f"{ticker}: sem fonte de câmbio para {currency}; fora do total em R$")
     return None
 
 

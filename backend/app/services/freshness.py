@@ -2,8 +2,7 @@
 
 Quotes refresh on their own; transactions only move when the user uploads a
 broker file. Without this, fresh prices sit on stale quantities and nothing
-on screen says so (found 2026-10-18: B3 last imported 2026-08-18, Avenue
-2026-06-13, Binance 2026-07-13).
+on screen says so.
 """
 
 from dataclasses import dataclass

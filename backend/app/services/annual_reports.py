@@ -35,7 +35,7 @@ ZERO = Decimal("0")
 CENTS = Decimal("0.01")
 RATIO = Decimal("0.000001")
 INCOME_OPS = (Operation.dividend, Operation.jcp, Operation.yield_)
-BENCHMARKS = ("cdi", "ibov")
+BENCHMARKS = ("cdi", "ibov", "ipca")
 
 
 @dataclass
@@ -53,6 +53,8 @@ class AnnualReport:
     irr_pct: Decimal | None  # money-weighted, over the year itself
     cdi_pct: Decimal | None
     ibov_pct: Decimal | None
+    ipca_pct: Decimal | None
+    real_twr_pct: Decimal | None  # the year's TWR above inflation
     months: list[Decimal | None]  # TWR of January..December; None outside the book
 
 
@@ -129,6 +131,7 @@ def build_annual_reports(db: Session) -> AnnualReports:
             )
             months.append(_ratio(twr[month_end] / twr[month_start] - 1) if in_book else None)
 
+        inflation = _change(benchmarks.get("ipca"), start, end)
         reports.append(
             AnnualReport(
                 year=year,
@@ -145,6 +148,12 @@ def build_annual_reports(db: Session) -> AnnualReports:
                 irr_pct=_ratio(irr),
                 cdi_pct=_ratio(_change(benchmarks.get("cdi"), start, end)),
                 ibov_pct=_ratio(_change(benchmarks.get("ibov"), start, end)),
+                ipca_pct=_ratio(inflation),
+                real_twr_pct=(
+                    _ratio((1 + Decimal(str(window.twr_pct))) / (1 + inflation) - 1)
+                    if inflation is not None
+                    else None
+                ),
                 months=months,
             )
         )

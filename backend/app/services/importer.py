@@ -51,6 +51,14 @@ def compute_import_hash(
     return hashlib.sha256(payload.encode("utf-8")).hexdigest()
 
 
+def _renamed_code(ticker: str) -> str:
+    """The other name B3 gives the same security: between two exports the
+    same provisional class came back with a "G" at the end (or without it), and
+    the ticker being part of the hash, the whole history of the paper entered
+    a second time. Only the trailing "G" — other letters are other papers."""
+    return ticker[:-1] if ticker.endswith("G") else f"{ticker}G"
+
+
 def import_transactions(
     db: Session,
     parsed: list[ParsedTransaction],
@@ -68,8 +76,16 @@ def import_transactions(
         import_hash = compute_import_hash(
             source, item.date, item.ticker, item.operation, item.quantity, item.unit_price, seq
         )
+        known = {import_hash}
+        if source is Source.cei:
+            known.add(
+                compute_import_hash(
+                    source, item.date, _renamed_code(item.ticker), item.operation,
+                    item.quantity, item.unit_price, seq,
+                )
+            )
         exists = db.execute(
-            select(Transaction.id).where(Transaction.import_hash == import_hash)
+            select(Transaction.id).where(Transaction.import_hash.in_(known))
         ).first()
         if exists:
             duplicates += 1

@@ -84,9 +84,9 @@ def _no_bulletin(db: Session, on: date, cached: ExchangeRate) -> bool:
 
     A weekend never has one. A past weekday with stored bulletins on both
     sides of it, close together, is a holiday: the bulletins are stored by
-    range fetches, so its own would be there too. Measured 2026-11-13: the
-    dividend and contribution dates that fell on weekends and holidays made
-    23 PTAX requests on every cold open of the Dashboard, 7.8 s of it.
+    range fetches, so its own would be there too. Without this,
+    every dividend or contribution dated on a weekend or a holiday costs a
+    PTAX request on each cold open of the Dashboard.
     Today and the future are still asked (the bulletin lands around 13:00).
     """
     if on - cached.date > timedelta(days=LOOKBACK_DAYS):

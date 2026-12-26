@@ -9,17 +9,20 @@ import {
   YAxis,
 } from 'recharts'
 import { getIncomeCalendar, type IncomeCalendar } from '../api/client'
+import IncomeHistory from '../components/IncomeHistory'
 import { SkeletonCard, SkeletonChart, SkeletonRows } from '../components/Skeleton'
 import TickerLink from '../components/TickerLink'
-import { SECTION_COLORS } from '../lib/colors'
+import TwoLines from '../components/TwoLines'
 import {
-  ASSET_CLASS_LABELS,
   formatDate,
   formatMoney,
   formatPercent,
   formatQuantity,
   formatSignedPercent,
+  moneyTick,
 } from '../lib/format'
+import { valuesHidden } from '../lib/privacy'
+import { classLabel } from '../lib/slices'
 
 const KIND_LABELS: Record<string, string> = {
   dividend: 'Dividendo',
@@ -63,6 +66,16 @@ function Card({ label, value, sub }: { label: string; value: string; sub?: strin
   )
 }
 
+const rateFormatter = new Intl.NumberFormat('pt-BR', {
+  style: 'currency',
+  currency: 'BRL',
+  maximumFractionDigits: 4,
+})
+
+function rate(value: string): string {
+  return valuesHidden() ? formatMoney(value) : rateFormatter.format(Number(value))
+}
+
 export default function Proventos() {
   const [calendar, setCalendar] = useState<IncomeCalendar | null>(null)
   const [error, setError] = useState(false)
@@ -84,7 +97,7 @@ export default function Proventos() {
   if (error) {
     return (
       <main className="mx-auto max-w-6xl space-y-6 p-4 sm:p-6">
-        <div className="rounded-xl border border-red-900 bg-red-950/40 p-4 text-sm text-red-300">
+        <div className="rounded-xl border border-red-900 bg-alarm p-4 text-sm text-red-300">
           Não foi possível carregar os proventos. A API está rodando?
         </div>
       </main>
@@ -125,13 +138,13 @@ export default function Proventos() {
       <div>
         <h2 className="font-display text-xl font-semibold">Proventos</h2>
         <p className="mt-1 text-sm text-slate-400">
-          O que já foi anunciado e ainda vai cair na conta, e como ficam os próximos 12 meses
-          se cada ativo repetir os últimos 12. Valores líquidos de imposto.
+          O que já foi anunciado e ainda vai cair na conta, como ficam os próximos 12 meses se
+          cada ativo repetir os últimos 12, e tudo o que já caiu. Valores líquidos de imposto.
         </p>
       </div>
 
       {calendar.warnings.length > 0 && (
-        <div className="rounded-xl border border-amber-900/60 bg-amber-950/20 px-4 py-2 text-xs text-amber-300">
+        <div className="rounded-xl border border-amber-900/60 bg-notice px-4 py-2 text-xs text-amber-300">
           {calendar.warnings.map((warning) => (
             <p key={warning}>⚠ {warning}</p>
           ))}
@@ -181,7 +194,19 @@ export default function Proventos() {
             Nenhum provento anunciado e ainda não pago para as posições em carteira.
           </p>
         ) : (
-          <table className="mt-2 w-full text-sm">
+          <>
+          <ul className="mt-2 divide-y divide-slate-800/60 border-t border-slate-800 text-sm sm:hidden">
+            {calendar.announced.map((payment, index) => (
+              <TwoLines
+                key={index}
+                title={<TickerLink ticker={payment.ticker} />}
+                value={formatMoney(payment.net_brl)}
+                left={`${payment.payment_date ? `cai em ${formatDate(payment.payment_date)}` : 'data a definir'} · ${KIND_LABELS[payment.kind] ?? payment.kind}`}
+                right={`${formatQuantity(payment.quantity)} × ${rate(payment.rate)}`}
+              />
+            ))}
+          </ul>
+          <table className="mt-2 hidden w-full text-sm sm:table">
             <thead>
               <tr className="border-b border-slate-800 text-left text-caption text-slate-400">
                 <th className="px-4 py-2 font-normal sm:px-6">Pagamento</th>
@@ -194,9 +219,13 @@ export default function Proventos() {
               </tr>
             </thead>
             <tbody>
-              {calendar.announced.map((payment) => (
+              {calendar.announced.map((payment, index) => (
+                // Um mesmo provento pode vir em parcelas — mesma data-com e
+                // valor, datas de pagamento diferentes, às vezes em anos
+                // diferentes — e a tabela da B3
+                // não garante linha única; a posição desempata.
                 <tr
-                  key={`${payment.ticker}-${payment.kind}-${payment.record_date}-${payment.rate}`}
+                  key={`${payment.ticker}-${payment.kind}-${payment.record_date}-${payment.payment_date}-${payment.rate}-${index}`}
                   className="border-b border-slate-800/60 last:border-b-0"
                 >
                   <td className="px-4 py-2 tabular-nums sm:px-6">
@@ -215,11 +244,7 @@ export default function Proventos() {
                     {formatQuantity(payment.quantity)}
                   </td>
                   <td className="px-4 py-2 text-right tabular-nums text-slate-300">
-                    {new Intl.NumberFormat('pt-BR', {
-                      style: 'currency',
-                      currency: 'BRL',
-                      maximumFractionDigits: 4,
-                    }).format(Number(payment.rate))}
+                    {rate(payment.rate)}
                   </td>
                   <td
                     className="px-4 py-2 text-right font-medium tabular-nums sm:px-6"
@@ -235,6 +260,7 @@ export default function Proventos() {
               ))}
             </tbody>
           </table>
+          </>
         )}
         <p className="px-4 py-3 text-caption text-slate-500 sm:px-6">
           Quantidade em carteira no fim da data-com × valor por cota anunciado. Só ativos da
@@ -251,14 +277,14 @@ export default function Proventos() {
           <span className="flex items-center gap-1.5">
             <span
               className="inline-block h-2.5 w-2.5 rounded-sm"
-              style={{ backgroundColor: 'var(--color-contrib-yield)' }}
+              style={{ backgroundColor: 'var(--color-slate-600)' }}
             />
             Projetado (o mesmo mês do ano passado, na posição de hoje)
           </span>
           <span className="flex items-center gap-1.5">
             <span
               className="inline-block h-2.5 w-2.5 rounded-sm"
-              style={{ backgroundColor: SECTION_COLORS.total }}
+              style={{ backgroundColor: 'var(--color-green-400)' }}
             />
             Já anunciado
           </span>
@@ -275,9 +301,9 @@ export default function Proventos() {
                 tickLine={false}
               />
               <YAxis
-                tickFormatter={(value: number) =>
-                  new Intl.NumberFormat('pt-BR', { maximumFractionDigits: 0 }).format(value)
-                }
+                tickFormatter={moneyTick((value) =>
+                  new Intl.NumberFormat('pt-BR', { maximumFractionDigits: 0 }).format(value),
+                )}
                 tick={{ fill: 'var(--color-slate-500)', fontSize: 12 }}
                 axisLine={false}
                 tickLine={false}
@@ -294,14 +320,14 @@ export default function Proventos() {
               />
               <Bar
                 dataKey="projected"
-                fill="var(--color-contrib-yield)"
+                fill="var(--color-slate-600)"
                 radius={[3, 3, 0, 0]}
                 maxBarSize={28}
                 isAnimationActive={false}
               />
               <Bar
                 dataKey="announced"
-                fill={SECTION_COLORS.total}
+                fill="var(--color-green-400)"
                 radius={[3, 3, 0, 0]}
                 maxBarSize={28}
                 isAnimationActive={false}
@@ -316,16 +342,28 @@ export default function Proventos() {
         </p>
       </div>
 
+      <IncomeHistory />
+
       <div className="overflow-x-auto rounded-xl border border-slate-800 bg-slate-900">
         <p className="px-4 pt-4 text-section sm:px-6">Projeção por ativo</p>
-        <table className="mt-2 w-full text-sm">
+        <ul className="mt-2 divide-y divide-slate-800/60 border-t border-slate-800 text-sm sm:hidden">
+          {calendar.assets.map((asset) => (
+            <TwoLines
+              key={asset.ticker}
+              title={<TickerLink ticker={asset.ticker} />}
+              value={formatMoney(asset.projected_12m, asset.currency)}
+              left={`${asset.yield_on_cost_pct != null ? `${formatPercent(Number(asset.yield_on_cost_pct))} sobre o custo` : 'sem custo'}${asset.partial_history ? ' · menos de 12 meses' : ''}`}
+              right={`recebido ${formatMoney(asset.received_12m, asset.currency)}`}
+            />
+          ))}
+        </ul>
+        <table className="mt-2 hidden w-full text-sm sm:table">
           <thead>
             <tr className="border-b border-slate-800 text-left text-caption text-slate-400">
               <th className="px-4 py-2 font-normal sm:px-6">Ativo</th>
               <th className="px-4 py-2 font-normal">Classe</th>
               <th className="px-4 py-2 text-right font-normal">Recebido 12m</th>
               <th className="px-4 py-2 text-right font-normal">Projetado 12m</th>
-              <th className="px-4 py-2 text-right font-normal">Em R$</th>
               <th className="px-4 py-2 text-right font-normal sm:px-6">Sobre o custo</th>
             </tr>
           </thead>
@@ -337,27 +375,25 @@ export default function Proventos() {
                   {asset.partial_history && (
                     <span
                       title="Em carteira há menos de 12 meses: ainda não mostrou um ano inteiro de proventos, então a projeção tende a ficar abaixo do real."
-                      className="ml-2 rounded bg-amber-500/15 px-1.5 py-0.5 text-[10px] font-semibold uppercase tracking-wide text-amber-300"
+                      className="ml-2 rounded bg-amber-500/15 px-1.5 py-0.5 text-xs font-medium text-amber-300"
                     >
                       menos de 12 meses
                     </span>
                   )}
                 </td>
                 <td className="px-4 py-2 text-slate-300">
-                  {asset.asset_class === 'stock'
-                    ? asset.market === 'us'
-                      ? 'Stocks'
-                      : 'Ações'
-                    : ASSET_CLASS_LABELS[asset.asset_class]}
+                  {classLabel(asset)}
                 </td>
                 <td className="px-4 py-2 text-right tabular-nums text-slate-300">
                   {formatMoney(asset.received_12m, asset.currency)}
                 </td>
                 <td className="px-4 py-2 text-right tabular-nums">
                   {formatMoney(asset.projected_12m, asset.currency)}
-                </td>
-                <td className="px-4 py-2 text-right tabular-nums">
-                  {formatMoney(asset.projected_12m_brl)}
+                  {asset.currency !== 'BRL' && (
+                    <span className="block text-xs text-slate-500">
+                      {formatMoney(asset.projected_12m_brl)}
+                    </span>
+                  )}
                 </td>
                 <td className="px-4 py-2 text-right tabular-nums text-slate-300 sm:px-6">
                   {asset.yield_on_cost_pct != null

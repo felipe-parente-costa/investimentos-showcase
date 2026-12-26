@@ -1,7 +1,10 @@
 import { useEffect, useMemo, useState } from 'react'
 import { getPortfolio, type PortfolioResponse, type Position } from '../api/client'
-import AllocationDonut, { type DonutSlice } from '../components/AllocationDonut'
-import CapmSection from '../components/CapmSection'
+import AllocationBars, { type AllocationView } from '../components/AllocationBars'
+import ClosedPositions from '../components/ClosedPositions'
+import ColumnSetPicker from '../components/ColumnSetPicker'
+import Info from '../components/Info'
+import PeriodPicker from '../components/PeriodPicker'
 import PositionsTable from '../components/PositionsTable'
 import PositionsSection from '../components/PositionsSection'
 import SegmentReturnsChart from '../components/SegmentReturnsChart'
@@ -26,10 +29,12 @@ import {
 } from '../lib/format'
 import {
   BENCHMARK_COLORS,
-  CUSTODY_COLORS,
-  INDEXER_COLORS,
   SECTION_COLORS,
+  classColor,
 } from '../lib/colors'
+import { sectorLabel, sliceBy } from '../lib/slices'
+import { usePeriod } from '../lib/periods'
+import { WEB_COPY } from '../lib/webCopy'
 
 const REFRESH_MS = 5 * 60 * 1000
 
@@ -53,7 +58,7 @@ const CONFIGS: Record<SegmentKey, SegmentConfig> = {
   },
   us: {
     key: 'us',
-    title: 'EUA (Avenue)',
+    title: WEB_COPY ? 'EUA' : 'EUA (Avenue)',
     color: SECTION_COLORS.us,
     match: (p) => p.market === 'us',
     benchmark: { key: 'sp500', label: 'S&P 500', color: BENCHMARK_COLORS.sp500 },
@@ -89,40 +94,6 @@ function changeColor(value: number | null): string {
   return value > 0 ? 'text-green-400' : 'text-red-400'
 }
 
-type AssetClassFilter = 'all' | 'stock' | 'fii' | 'etf'
-
-// Chips do donut "Alocação por ativo" (só Brasil e EUA). Afeta SÓ esse donut.
-const ASSET_FILTERS: Partial<
-  Record<SegmentKey, { value: AssetClassFilter; label: string }[]>
-> = {
-  br: [
-    { value: 'all', label: 'Tudo' },
-    { value: 'stock', label: 'Ações' },
-    { value: 'fii', label: 'FIIs' },
-  ],
-  us: [
-    { value: 'all', label: 'All' },
-    { value: 'stock', label: 'Stocks' },
-    { value: 'etf', label: 'ETFs' },
-  ],
-}
-
-function sliceBy(
-  positions: Position[],
-  label: (p: Position) => string,
-  color?: (p: Position) => string | undefined,
-): DonutSlice[] {
-  const groups = new Map<string, DonutSlice>()
-  for (const position of positions) {
-    if (position.market_value_brl == null) continue
-    const key = label(position)
-    const slice = groups.get(key) ?? { label: key, value: 0, color: color?.(position) }
-    slice.value += Number(position.market_value_brl)
-    groups.set(key, slice)
-  }
-  return [...groups.values()]
-}
-
 interface Props {
   segment: SegmentKey
 }
@@ -131,10 +102,7 @@ export default function Segmento({ segment }: Props) {
   const config = CONFIGS[segment]
   const [portfolio, setPortfolio] = useState<PortfolioResponse | null>(null)
   const [error, setError] = useState<string | null>(null)
-  // App.tsx mounts this component with `key={page}` (page === segment), so a
-  // segment change always remounts fresh — this state already starts at
-  // 'all' on every section, no reset-on-prop-change effect needed.
-  const [assetClassFilter, setAssetClassFilter] = useState<AssetClassFilter>('all')
+  const [period, setPeriod] = usePeriod()
 
   useEffect(() => {
     let cancelled = false
@@ -166,7 +134,7 @@ export default function Segmento({ segment }: Props) {
   // EUA and Cripto are read in USD; Brasil and Renda Fixa stay in BRL.
   const isUsd = segment === 'us' || segment === 'crypto'
 
-  // Positions remapped so the table/donuts show the USD numbers in the same
+  // Positions remapped so the table and the bars show the USD numbers in the same
   // fields they already read (display-only; the consolidated total stays BRL).
   const displayPositions = useMemo(() => {
     if (!isUsd) return positions
@@ -188,30 +156,38 @@ export default function Segmento({ segment }: Props) {
     })
   }, [positions, isUsd])
 
-  // "Por ativo" donut in USD for the dollar sections (EUA and Cripto), reusing
-  // the same usd_market_value the section already shows. The crypto basis
-  // between {ticker}BRL and {ticker}USDT shifts slice shares by ~0,002pp
-  // (two real market prices, validated as benign). Brasil/RF stay BRL.
-  const useUsdDonuts = segment === 'us' || segment === 'crypto'
-  const donutPositions = useUsdDonuts ? displayPositions : positions
-  const donutCurrency = useUsdDonuts ? 'USD' : 'BRL'
-
-  // Renda Fixa: split marked-to-market (Tesouro) from at-cost (private).
-  const marked = positions.filter((p) => p.priced)
-  const atCost = positions.filter((p) => !p.priced)
-  const cryptoCustody = positions.filter((p) => p.custody != null)
-
-  // Renda Fixa: market value by indexer, and each indexer's share of the
-  // whole portfolio (not just of the segment).
-  const indexerTotals = useMemo(() => {
-    const totals = new Map<string, number>()
-    for (const p of positions) {
-      if (p.indexer == null || p.market_value_brl == null) continue
-      totals.set(p.indexer, (totals.get(p.indexer) ?? 0) + Number(p.market_value_brl))
-    }
-    return totals
-  }, [positions])
-  const portfolioTotal = portfolio ? Number(portfolio.total_market_value_brl) : 0
+  const views: AllocationView[] = [
+    {
+      key: 'asset',
+      label: 'Ativo',
+      slices: sliceBy(
+        displayPositions,
+        (p) => p.ticker,
+        (p) => classColor(p.asset_class, p.market),
+      ),
+    },
+  ]
+  // Setor só diz algo em Brasil e EUA; cripto se divide por custódia e a
+  // renda fixa, por indexador.
+  if (segment === 'br' || segment === 'us') {
+    views.push({
+      key: 'sector',
+      label: 'Setor',
+      slices: sliceBy(displayPositions, sectorLabel),
+    })
+  } else if (segment === 'crypto') {
+    views.push({
+      key: 'custody',
+      label: 'Custódia',
+      slices: sliceBy(displayPositions, (p) => (p.custody ? CUSTODY_LABELS[p.custody] : 'Sem custódia')),
+    })
+  } else {
+    views.unshift({
+      key: 'indexer',
+      label: 'Indexador',
+      slices: sliceBy(displayPositions, (p) => (p.indexer ? INDEXER_LABELS[p.indexer] : 'Sem indexador')),
+    })
+  }
 
   // Section-level display values: USD for EUA/Cripto, BRL otherwise.
   const sectionValue = isUsd ? summary?.usd_total : summary?.total_brl
@@ -220,7 +196,7 @@ export default function Segmento({ segment }: Props) {
   const sectionCurrency = isUsd ? 'USD' : 'BRL'
 
   return (
-    <main className="mx-auto max-w-6xl space-y-6 p-6">
+    <main className="mx-auto max-w-6xl space-y-6 p-4 sm:p-6">
       <div className="flex flex-wrap items-baseline gap-3">
         <h2 className="font-display text-xl font-semibold">{config.title}</h2>
         {isUsd && (
@@ -233,10 +209,8 @@ export default function Segmento({ segment }: Props) {
         )}
       </div>
 
-      {segment === 'us' && <UsdBrlMarketCard />}
-
       {error && (
-        <div className="rounded-xl border border-red-900 bg-red-950/40 p-4 text-sm text-red-300">
+        <div className="rounded-xl border border-red-900 bg-alarm p-4 text-sm text-red-300">
           {error}
         </div>
       )}
@@ -273,7 +247,10 @@ export default function Segmento({ segment }: Props) {
               </p>
             </div>
             <div className="rounded-xl border border-slate-800 bg-slate-900 p-5">
-              <p className="text-xs text-slate-400">P&L não realizado</p>
+              <p className="text-xs text-slate-400">
+                Resultado não realizado
+                <Info term="naoRealizado" />
+              </p>
               {summary && sectionPnl != null ? (
                 <>
                   <p
@@ -289,14 +266,9 @@ export default function Segmento({ segment }: Props) {
                         Number(sectionPnlPct),
                       )}`}
                     >
-                      {formatSignedPercent(Number(sectionPnlPct))} sobre o custo ·
-                      retorno simples
+                      {formatSignedPercent(Number(sectionPnlPct))} sobre o custo
                     </p>
                   )}
-                  <p className="mt-1 text-[11px] text-slate-500">
-                    Quanto a posição atual vale acima do que custou. Diferente da
-                    rentabilidade (TWR) no gráfico abaixo.
-                  </p>
                 </>
               ) : (
                 <p className="mt-1 text-2xl font-semibold text-slate-500">—</p>
@@ -315,172 +287,20 @@ export default function Segmento({ segment }: Props) {
             </div>
           </div>
 
-          {/* Renda Fixa: marked-to-market vs at-cost breakdown */}
-          {segment === 'rf' && (
-            <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
-              <div className="rounded-xl border border-slate-800 bg-slate-900 p-4">
-                <p className="text-sm text-slate-300">
-                  Marcados a mercado (Tesouro){' '}
-                  <span className="text-xs text-slate-500">({marked.length})</span>
-                </p>
-                <ul className="mt-2 space-y-1 text-xs text-slate-400">
-                  {marked.map((p) => (
-                    <li key={p.ticker} className="flex justify-between gap-2">
-                      <span>{p.ticker}</span>
-                      <span className="tabular-nums text-slate-300">
-                        {formatMoney(p.market_value_brl)}
-                      </span>
-                    </li>
-                  ))}
-                  {marked.length === 0 && <li>Nenhum.</li>}
-                </ul>
-              </div>
-              <div className="rounded-xl border border-slate-800 bg-slate-900 p-4">
-                <p className="text-sm text-slate-300">
-                  A custo (privados: CDB/LCI/LCA){' '}
-                  <span className="text-xs text-slate-500">({atCost.length})</span>
-                </p>
-                <ul className="mt-2 space-y-1 text-xs text-slate-400">
-                  {atCost.map((p) => (
-                    <li key={p.ticker} className="flex justify-between gap-2">
-                      <span>{p.ticker}</span>
-                      <span className="tabular-nums text-slate-300">
-                        {formatMoney(p.market_value_brl)}
-                      </span>
-                    </li>
-                  ))}
-                  {atCost.length === 0 && <li>Nenhum.</li>}
-                </ul>
-              </div>
-            </div>
-          )}
-
-          {/* Allocation donuts */}
-          <div className="grid gap-6 lg:grid-cols-2">
-            <AllocationDonut
-              title="Alocação por ativo"
-              slices={sliceBy(
-                assetClassFilter === 'all'
-                  ? donutPositions
-                  : donutPositions.filter((p) => p.asset_class === assetClassFilter),
-                (p) => p.ticker,
-              )}
-              currency={donutCurrency}
-              maxSlices={8}
-              headerRight={
-                ASSET_FILTERS[segment] && (
-                  <div className="flex gap-1">
-                    {ASSET_FILTERS[segment]!.map((f) => (
-                      <button
-                        key={f.value}
-                        type="button"
-                        onClick={() => setAssetClassFilter(f.value)}
-                        className={`rounded-md px-2 py-1 text-xs ${
-                          assetClassFilter === f.value
-                            ? 'bg-slate-700 text-slate-100'
-                            : 'text-slate-400 hover:bg-slate-800'
-                        }`}
-                      >
-                        {f.label}
-                      </button>
-                    ))}
-                  </div>
-                )
-              }
-            />
-            {/* Sector makes sense only for Brasil and EUA. Crypto would be
-                ~100% "Sem setor"; Renda Fixa is a single sector. */}
-            {segment !== 'crypto' && segment !== 'rf' && (
-              <AllocationDonut
-                title="Distribuição por setor"
-                slices={sliceBy(donutPositions, (p) => p.sector ?? 'Sem setor')}
-                currency={donutCurrency}
-              />
-            )}
-            {segment === 'crypto' && cryptoCustody.length > 0 && (
-              <AllocationDonut
-                title="Por custódia (hot/cold)"
-                slices={sliceBy(
-                  donutPositions.filter((p) => p.custody != null),
-                  (p) => CUSTODY_LABELS[p.custody!],
-                  (p) => CUSTODY_COLORS[p.custody!],
-                )}
-                currency={donutCurrency}
-              />
-            )}
-            {segment === 'rf' && indexerTotals.size > 0 && (
-              <div className="space-y-3">
-                <AllocationDonut
-                  title="Alocação por indexador (dentro da renda fixa)"
-                  slices={sliceBy(
-                    positions.filter((p) => p.indexer != null),
-                    (p) => INDEXER_LABELS[p.indexer!],
-                    (p) => INDEXER_COLORS[p.indexer!],
-                  )}
-                />
-                <div className="rounded-xl border border-slate-800 bg-slate-900 p-4">
-                  <p className="mb-2 text-xs text-slate-400">
-                    Peso de cada indexador no patrimônio total
-                  </p>
-                  <ul className="space-y-1 text-xs">
-                    {[...indexerTotals.entries()]
-                      .sort((a, b) => b[1] - a[1])
-                      .map(([key, value]) => (
-                        <li key={key} className="flex items-center justify-between gap-2">
-                          <span className="flex items-center gap-1.5 text-slate-300">
-                            <span
-                              className="h-2.5 w-2.5 rounded-sm"
-                              style={{ backgroundColor: INDEXER_COLORS[key] }}
-                            />
-                            {INDEXER_LABELS[key as keyof typeof INDEXER_LABELS]}
-                          </span>
-                          <span className="tabular-nums text-slate-400">
-                            {formatMoney(String(value))}
-                            {portfolioTotal > 0 && (
-                              <span className="ml-2 text-slate-500">
-                                {formatPercent(value / portfolioTotal)}
-                              </span>
-                            )}
-                          </span>
-                        </li>
-                      ))}
-                  </ul>
-                </div>
-              </div>
-            )}
-          </div>
-
-          {/* CAPM: correlation, alpha, beta. Brasil breaks into Total/Ações/
-              FIIs; EUA stands alone. Cripto and Renda Fixa get no alpha/beta. */}
-          {segment === 'br' && (
-            <CapmSection segmentKeys={['br_total', 'br_stock', 'br_fii']} />
-          )}
-          {segment === 'us' && <CapmSection segmentKeys={['us']} />}
-          {segment === 'crypto' && (
-            <div className="rounded-xl border border-slate-800 bg-slate-900 p-4 text-xs text-slate-400">
-              Alfa e beta não são exibidos para Cripto: contra o próprio mercado
-              cripto o beta diz pouco. A comparação relevante é a rentabilidade vs.
-              BTC no gráfico abaixo.
-            </div>
-          )}
-          {segment === 'rf' && (
-            <div className="rounded-xl border border-slate-800 bg-slate-900 p-4 text-xs text-slate-400">
-              Renda Fixa não tem alfa/beta (não se aplica a CAPM). A comparação
-              relevante é a rentabilidade vs. CDI no gráfico abaixo.
-            </div>
-          )}
-
-          <SegmentReturnsChart
-            segmentKey={config.key}
-            segmentLabel={config.title}
-            color={config.color}
-            benchmark={config.benchmark}
-            currency={sectionCurrency}
-          />
-
           {segment === 'crypto' ? (
-            // Cripto: 3 ativos, lista direta (sem agrupar).
-            <PositionsTable positions={displayPositions} valueCurrency={sectionCurrency} />
+            // Cripto: 3 ativos, lista direta (sem agrupar). Classe e DY seriam
+            // a mesma palavra e o mesmo zero em toda linha.
+            <div className="space-y-3">
+              <div className="flex justify-end">
+                <ColumnSetPicker income={false} />
+              </div>
+              <PositionsTable
+                positions={displayPositions}
+                valueCurrency={sectionCurrency}
+                hideClass
+                showDy={false}
+              />
+            </div>
           ) : (
             <PositionsSection
               positions={displayPositions}
@@ -492,9 +312,31 @@ export default function Segmento({ segment }: Props) {
             />
           )}
 
+          <ClosedPositions key={segment} sections={[segment]} />
+
+          {segment === 'us' && <UsdBrlMarketCard />}
+
+          <AllocationBars
+            views={views}
+            currency={sectionCurrency}
+            portfolioTotal={isUsd ? undefined : Number(portfolio.total_market_value_brl)}
+          />
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <h3 className="text-section">Evolução</h3>
+            <PeriodPicker value={period} onChange={setPeriod} />
+          </div>
+          <SegmentReturnsChart
+            segmentKey={config.key}
+            segmentLabel={config.title}
+            color={config.color}
+            period={period}
+            benchmark={config.benchmark}
+            currency={sectionCurrency}
+          />
+
           {portfolio.warnings.filter((w) => positions.some((p) => w.startsWith(p.ticker)))
             .length > 0 && (
-            <div className="rounded-xl border border-amber-900/60 bg-amber-950/30 p-4 text-xs text-amber-300">
+            <div className="rounded-xl border border-amber-900/60 bg-notice p-4 text-xs text-amber-300">
               <ul className="list-inside list-disc space-y-1">
                 {portfolio.warnings
                   .filter((w) => positions.some((p) => w.startsWith(p.ticker)))

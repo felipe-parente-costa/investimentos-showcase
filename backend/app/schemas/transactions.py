@@ -52,6 +52,8 @@ class TransactionOut(BaseModel):
     total_value: Decimal
     notes: str | None
     created_at: datetime
+    # Bookkeeping, not something the user did (see services/adjustments.py).
+    is_adjustment: bool = False
 
     model_config = {"from_attributes": True}
 
@@ -59,3 +61,5 @@ class TransactionOut(BaseModel):
 class TransactionListOut(BaseModel):
     items: list[TransactionOut]
     total: int
+    # Matching rows left out because they are bookkeeping.
+    hidden_adjustments: int = 0

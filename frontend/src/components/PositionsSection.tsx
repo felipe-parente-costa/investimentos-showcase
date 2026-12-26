@@ -1,7 +1,8 @@
 import { useEffect, useMemo, useState } from 'react'
-import { getMonthlyReport, getMonthlyReports, type Position } from '../api/client'
+import { getAllocation, getMonthlyReport, getMonthlyReports, type Position } from '../api/client'
 import type { GroupDef, Groupable } from '../lib/grouping'
 import { formatMoney, formatPercent } from '../lib/format'
+import ColumnSetPicker from './ColumnSetPicker'
 import PositionsTable from './PositionsTable'
 import Sparkline from './Sparkline'
 
@@ -107,6 +108,29 @@ export default function PositionsSection({
     }
   }, [groupOf])
 
+  // Distância da meta por ativo; vazia enquanto não houver meta por ativo.
+  const [targetGaps, setTargetGaps] = useState<Map<string, number>>(new Map())
+  useEffect(() => {
+    let cancelled = false
+    getAllocation()
+      .then((allocation) => {
+        if (cancelled) return
+        const gaps = new Map<string, number>()
+        for (const bucket of allocation.buckets) {
+          for (const asset of bucket.assets) {
+            if (asset.target_pct != null && asset.deviation_pct != null) {
+              gaps.set(asset.ticker, Number(asset.deviation_pct))
+            }
+          }
+        }
+        setTargetGaps(gaps)
+      })
+      .catch(() => undefined) // sem metas, a coluna só não aparece
+    return () => {
+      cancelled = true
+    }
+  }, [])
+
   const sectionTotal = useMemo(
     () => positions.reduce((sum, p) => sum + valueOf(p), 0),
     [positions],
@@ -134,15 +158,16 @@ export default function PositionsSection({
 
   return (
     <div className="space-y-3">
-      <div className="flex items-center justify-between gap-4">
-        <p className="text-sm text-slate-400">
+      <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2">
+        <p className="mr-auto text-sm text-slate-400">
           Posições <span className="text-xs text-slate-500">({positions.length})</span>
         </p>
+        <ColumnSetPicker income={showDy} />
         <div className="flex gap-1 rounded-lg border border-slate-700 bg-slate-950 p-1 text-xs">
           {(
             [
               ['grouped', 'Agrupado'],
-              ['flat', 'Lista plana'],
+              ['flat', 'Lista'],
             ] as [string, string][]
           ).map(([value, label]) => (
             <button
@@ -171,6 +196,7 @@ export default function PositionsSection({
               valueCurrency={valueCurrency}
               showDy={showDy}
               sparkline={sparklines[group.id]}
+              targetGaps={targetGaps}
             />
           ))}
         </div>
@@ -180,7 +206,9 @@ export default function PositionsSection({
           showIndexer={showIndexer}
           valueCurrency={valueCurrency}
           showDy={showDy}
+          targetGaps={targetGaps}
           stickyHeader
+          hideTitle
         />
       )}
     </div>
@@ -193,12 +221,14 @@ function CollapsibleGroup({
   valueCurrency,
   showDy,
   sparkline,
+  targetGaps,
 }: {
   group: Group
   sectionTotal: number
   valueCurrency: string
   showDy: boolean
   sparkline?: number[]
+  targetGaps: Map<string, number>
 }) {
   const [open, setOpen] = useState(false)
   const share = sectionTotal > 0 ? group.total / sectionTotal : 0
@@ -216,7 +246,7 @@ function CollapsibleGroup({
           style={{ backgroundColor: group.meta.color }}
         />
         <span className="font-medium text-slate-200">{group.meta.label}</span>
-        <span className="text-xs text-slate-500">
+        <span className="hidden text-xs text-slate-500 sm:inline">
           {group.positions.length} {group.positions.length === 1 ? 'ativo' : 'ativos'}
         </span>
         <span className="ml-auto flex items-center gap-3">
@@ -234,15 +264,15 @@ function CollapsibleGroup({
               style={{ width: `${share * 100}%`, backgroundColor: group.meta.color }}
             />
           </span>
-          <span className="text-xs text-slate-500">{formatPercent(share)}</span>
-          <span className="tabular-nums font-medium text-slate-100">
+          <span className="w-11 text-right text-xs tabular-nums text-slate-500">{formatPercent(share)}</span>
+          <span className="text-right font-medium tabular-nums text-slate-100 sm:w-28">
             {formatMoney(String(group.total), valueCurrency)}
           </span>
           {/* Fixed-width slot so the values stay column-aligned between
               groups with and without DY (RF/Cripto render it empty). */}
           {showDy && (
             <span
-              className="w-16 text-right text-xs tabular-nums text-slate-500"
+              className="hidden w-16 text-right text-xs sm:block tabular-nums text-slate-500"
               title="DY 12m do grupo (média ponderada pelo valor)"
             >
               {group.dy != null && `DY ${formatPercent(group.dy)}`}
@@ -256,7 +286,10 @@ function CollapsibleGroup({
             positions={group.positions}
             valueCurrency={valueCurrency}
             hideClass
+            embedded
+            weightTotal={sectionTotal}
             showDy={showDy}
+            targetGaps={targetGaps}
           />
         </div>
       )}

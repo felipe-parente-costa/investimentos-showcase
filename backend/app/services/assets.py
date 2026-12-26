@@ -17,6 +17,7 @@ from sqlalchemy.orm import Session
 from app.models.asset_meta import AssetMeta
 from app.models.enums import AssetClass, Market
 from app.services.quotes import QuoteFetchError, _get_json, brapi_headers
+from app.services.tickers import is_provisional_code
 
 FETCH_MEMO_WINDOW = timedelta(minutes=5)
 
@@ -98,7 +99,7 @@ def get_asset_meta(
         )
 
     fetcher = META_FETCHERS.get(market)
-    if fetcher is None:
+    if fetcher is None or (market is Market.br and is_provisional_code(ticker)):
         return AssetMetaResult(sector=None, country=None)
 
     now = datetime.now(timezone.utc)

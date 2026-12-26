@@ -1,7 +1,6 @@
 import { useMemo, useState, type ReactNode } from 'react'
 import {
   CartesianGrid,
-  LabelList,
   ReferenceLine,
   ResponsiveContainer,
   Scatter,
@@ -13,7 +12,7 @@ import {
 } from 'recharts'
 import type { RiskGroupBy, RiskReturn, RiskReturnPoint } from '../api/client'
 import { SECTION_COLORS, SHARPE_BANDS, sharpeBand } from '../lib/colors'
-import { formatPercent, formatSignedPercent } from '../lib/format'
+import { formatPercent, formatSignedPercent, minus } from '../lib/format'
 import { SkeletonChart } from './Skeleton'
 
 type Level = 'assets' | 'groups'
@@ -31,10 +30,7 @@ const SEGMENT_COLORS: Record<string, string> = {
   br: SECTION_COLORS.br,
   us: SECTION_COLORS.us,
   crypto: SECTION_COLORS.crypto,
-  // Roxo, não o verde-água que a RF usa no resto do app: aqui a identidade
-  // de seção divide a tela com as faixas de Sharpe, e o verde-água fica a
-  // ΔE 9,8 do verde da faixa "1 ou mais". Ver o token no index.css.
-  rf: 'var(--color-segment-rf)',
+  rf: SECTION_COLORS.rf,
 }
 
 /** Short code to ride inside a bubble. Tesouro tickers are whole sentences
@@ -72,6 +68,55 @@ const SHORT_LABELS: Record<string, string> = {
   rf: 'Renda fixa',
   ibov: 'IBOV',
   sp500: 'S&P 500',
+}
+
+// Área útil aproximada do gráfico em px, só para decidir que nomes cabem.
+const PLOT = { width: 960, height: 470 }
+const LABEL_HEIGHT = 14
+
+function radiusFor(weight: number | null, maxWeight: number): number {
+  return Math.max(9, Math.sqrt((380 + ((weight ?? 0) / maxWeight) * 2620) / Math.PI))
+}
+
+function fitsInside(code: string, radius: number): boolean {
+  return radius >= 4 + code.length * 3.6
+}
+
+/** Quais ativos levam o nome embaixo do ponto. Do maior para o menor: quem
+ * esbarraria num nome já posto (ou numa carteira ou índice) fica só com a
+ * dica ao passar o mouse, em vez de virar borrão. */
+function placeLabels(
+  points: RiskReturnPoint[],
+  references: RiskReturnPoint[],
+  [x0, x1]: [number, number],
+  [y0, y1]: [number, number],
+  maxWeight: number,
+): Set<string> {
+  const at = (p: RiskReturnPoint) => ({
+    x: ((p.volatility_annual_pct - x0) / (x1 - x0)) * PLOT.width,
+    y: ((y1 - p.return_annual_pct) / (y1 - y0)) * PLOT.height,
+  })
+  // [centro x, centro y, meia largura, meia altura]
+  const taken: [number, number, number, number][] = references.map((p) => {
+    const { x, y } = at(p)
+    return [x, y - 8, 26, 20]
+  })
+  const named = new Set<string>()
+  for (const p of [...points].sort((a, b) => (b.weight_pct ?? 0) - (a.weight_pct ?? 0))) {
+    const code = shortCode(p.key)
+    const radius = radiusFor(p.weight_pct, maxWeight)
+    if (fitsInside(code, radius)) continue
+    const { x, y } = at(p)
+    const box: [number, number, number, number] = [
+      x, y + radius + 8, code.length * 3.7, LABEL_HEIGHT / 2,
+    ]
+    if (taken.some((t) => Math.abs(t[0] - box[0]) < t[2] + box[2] && Math.abs(t[1] - box[1]) < t[3] + box[3])) {
+      continue
+    }
+    taken.push(box)
+    named.add(p.key)
+  }
+  return named
 }
 
 // Same coefficient format the Sharpe card above uses — pt-BR decimal comma.
@@ -154,6 +199,8 @@ export default function RiskReturnScatter({
     ...all.map((p) => p.return_annual_pct),
     ...(data.risk_free_annual_pct !== null ? [data.risk_free_annual_pct] : []),
   ])
+
+  const named = placeLabels(points, references, xDomain, yDomain, maxWeight)
 
   const toggle = (set: Set<string>, key: string, apply: (next: Set<string>) => void) => {
     const next = new Set(set)
@@ -311,7 +358,7 @@ export default function RiskReturnScatter({
                     value: `${data.risk_free_label} ${formatPercent(data.risk_free_annual_pct)}`,
                     position: 'insideTopLeft',
                     fill: 'var(--color-data-cdi)',
-                    fontSize: 11,
+                    fontSize: 12,
                   }}
                 />
               )}
@@ -319,13 +366,11 @@ export default function RiskReturnScatter({
                 cursor={{ strokeDasharray: '3 3', stroke: 'var(--color-slate-700)' }}
                 content={<PointTooltip riskFreeLabel={data.risk_free_label} />}
               />
-              <Scatter data={points} isAnimationActive={false} shape={<SharpeMark />} />
+              <Scatter data={points} isAnimationActive={false} shape={<SharpeMark named={named} />} />
               {/* Fixed-size marks: these are anchors, not holdings, so they
                   must not ride the weight scale — the portfolio's 100% would
                   otherwise blow past the bubble domain and swamp the plot. */}
-              <Scatter data={references} isAnimationActive={false} shape={<ReferenceMark />}>
-                <LabelList dataKey="key" content={<ReferenceLabel />} />
-              </Scatter>
+              <Scatter data={references} isAnimationActive={false} shape={<ReferenceMark />} />
             </ScatterChart>
           </ResponsiveContainer>
         )}
@@ -426,7 +471,7 @@ function LegendToggle({
       onClick={onClick}
       aria-pressed={active}
       className={`flex items-center gap-1.5 rounded px-1 py-0.5 hover:bg-slate-800 ${
-        active ? '' : 'text-slate-600 line-through'
+        active ? '' : 'text-slate-500 line-through'
       }`}
     >
       <span className={active ? '' : 'opacity-35'}>{swatch}</span>
@@ -458,50 +503,51 @@ function ReferenceMark({ cx, cy, payload }: MarkProps) {
     const half = isPortfolio ? 12 : 10
     const color = isPortfolio ? 'var(--color-data-brass)' : SEGMENT_COLORS[payload.key]
     return (
-      <rect
-        x={cx - half}
-        y={cy - half}
-        width={half * 2}
-        height={half * 2}
-        rx={2}
-        fill={color}
-        stroke="var(--color-slate-900)"
-        strokeWidth={2.5}
-      />
+      <g>
+        <rect
+          x={cx - half}
+          y={cy - half}
+          width={half * 2}
+          height={half * 2}
+          rx={2}
+          fill={color}
+          stroke="var(--color-slate-900)"
+          strokeWidth={2.5}
+        />
+        <ReferenceLabel x={cx} y={cy - half} name={payload.key} />
+      </g>
     )
   }
   const r = 9
   return (
-    <polygon
-      points={`${cx},${cy - r} ${cx + r},${cy} ${cx},${cy + r} ${cx - r},${cy}`}
-      fill="var(--color-slate-900)"
-      stroke="var(--color-slate-400)"
-      strokeWidth={2}
-    />
+    <g>
+      <polygon
+        points={`${cx},${cy - r} ${cx + r},${cy} ${cx},${cy + r} ${cx - r},${cy}`}
+        fill="var(--color-slate-900)"
+        stroke="var(--color-slate-400)"
+        strokeWidth={2}
+      />
+      <ReferenceLabel x={cx} y={cy - r} name={payload.key} />
+    </g>
   )
 }
 
-interface LabelProps {
-  x?: number
-  y?: number
-  value?: string
-  index?: number
-}
-
-function ReferenceLabel({ x, y, value }: LabelProps) {
-  if (x === undefined || y === undefined || !value) return null
+function ReferenceLabel({ x, y, name }: { x: number; y: number; name: string }) {
   return (
     <text
       x={x}
-      y={y - 13}
+      y={y - 5}
       textAnchor="middle"
-      fill="var(--color-slate-400)"
-      fontSize={11}
+      fill="var(--color-slate-200)"
+      stroke="var(--color-slate-900)"
+      strokeWidth={3}
+      paintOrder="stroke"
+      fontSize={12}
       pointerEvents="none"
     >
       {/* The currency note and the broker name belong in the tooltip, not
           stamped on the plot next to a diamond */}
-      {SHORT_LABELS[value] ?? value.replace(' (em BRL)', '').replace(/\s*\(.*\)$/, '')}
+      {SHORT_LABELS[name] ?? name}
     </text>
   )
 }
@@ -510,7 +556,7 @@ function ReferenceLabel({ x, y, value }: LabelProps) {
  * Sharpe. The shape is not decoration — a 4-step red→green ramp cannot
  * separate the zero boundary by colour alone (see the token block in
  * index.css), and that boundary is the one reading that matters most. */
-function SharpeMark({ cx, cy, size, payload }: MarkProps) {
+function SharpeMark({ cx, cy, size, payload, named }: MarkProps & { named: Set<string> }) {
   if (cx === undefined || cy === undefined || !payload) return null
   const band = sharpeBand(payload.sharpe)
   const radius = Math.max(9, Math.sqrt((size ?? 300) / Math.PI))
@@ -521,10 +567,9 @@ function SharpeMark({ cx, cy, size, payload }: MarkProps) {
     strokeWidth: 2,
   }
   const code = shortCode(payload.key)
-  // The ticker rides *inside* the mark once there is room for it, and drops
-  // to a caption underneath when there isn't — so a small holding is still
-  // named instead of silently becoming an anonymous dot.
-  const insideRoom = radius >= 4 + code.length * 2.9
+  // The ticker rides *inside* the mark when there is room, and under it when
+  // nothing else is there; the rest are named by the tooltip (placeLabels).
+  const insideRoom = fitsInside(code, radius)
   const label = insideRoom ? (
     <text
       x={cx}
@@ -532,19 +577,19 @@ function SharpeMark({ cx, cy, size, payload }: MarkProps) {
       textAnchor="middle"
       dominantBaseline="central"
       fill={band?.ink ?? 'var(--color-slate-100)'}
-      fontSize={Math.min(13, Math.max(9, radius * 0.62))}
+      fontSize={12}
       fontWeight={600}
       pointerEvents="none"
     >
       {code}
     </text>
-  ) : (
+  ) : !named.has(payload.key) ? null : (
     <text
       x={cx}
-      y={cy + radius + 11}
+      y={cy + radius + 12}
       textAnchor="middle"
       fill="var(--color-slate-400)"
-      fontSize={10}
+      fontSize={12}
       pointerEvents="none"
     >
       {code}
@@ -604,7 +649,7 @@ function PointTooltip({ active, payload, riskFreeLabel }: TooltipProps) {
           <>
             <dt className="text-slate-400">Sharpe (vs {riskFreeLabel})</dt>
             <dd className="text-right" style={{ color: band?.color }}>
-              {coefFormatter.format(p.sharpe)}
+              {minus(coefFormatter.format(p.sharpe))}
             </dd>
           </>
         )}

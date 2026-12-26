@@ -77,20 +77,20 @@ OPERATION_MAP: dict[tuple[str, str], Operation] = {
 }
 
 _TRANSFERIDO = (
-    "income custody transfer: credit/debit pair nets to zero, the income "
-    "itself is recorded by the plain row"
+    "troca de custódia do provento: crédito e débito se anulam, o provento em "
+    "si entra pela linha normal"
 )
 
 SKIP_TYPES: dict[str, str] = {
-    "empréstimo": "stock lending (position is mirrored by Transferência rows)",
-    "reembolso": "lending refund, no position effect",
+    "empréstimo": "empréstimo de ações: evento de referência, não muda a posição",
+    "reembolso": "reembolso de empréstimo, não muda a posição",
     "dividendo - transferido": _TRANSFERIDO,
     "juros sobre capital próprio - transferido": _TRANSFERIDO,
     "rendimento - transferido": _TRANSFERIDO,
-    "cessão de direitos": "subscription rights, out of scope",
-    "cessão de direitos - solicitada": "subscription rights, out of scope",
-    "direito de subscrição": "subscription rights, out of scope",
-    "direitos de subscrição - não exercido": "subscription rights, out of scope",
+    "cessão de direitos": "direito de subscrição, fora do escopo",
+    "cessão de direitos - solicitada": "direito de subscrição, fora do escopo",
+    "direito de subscrição": "direito de subscrição, fora do escopo",
+    "direitos de subscrição - não exercido": "direito de subscrição, fora do escopo",
 }
 
 # A B3 negotiable code: starts with a letter, 5-6 alphanumerics, ends in a
@@ -106,6 +106,12 @@ ETF_NAME_HINTS = ("ETF", "ISHARES", "ÍNDICE", "INDICE")
 
 class CeiParseError(ParseError):
     pass
+
+
+def _br(value: Decimal, places: int = 2) -> str:
+    """1234.5 -> "1.234,50"; at least `places` decimals, never cutting any."""
+    decimals = max(places, -value.normalize().as_tuple().exponent)
+    return f"{value:,.{decimals}f}".translate(str.maketrans(",.", ".,"))
 
 
 def parse_cei_xlsx(file: BinaryIO | bytes) -> ParseResult:
@@ -171,11 +177,40 @@ def parse_cei_xlsx(file: BinaryIO | bytes) -> ParseResult:
         operation = OPERATION_MAP.get((direction, movement_key))
         if operation is None:
             skipped.append(
-                SkippedRow(row_number, movement, f"unmapped movement type ({direction_raw})")
+                SkippedRow(
+                    row_number,
+                    movement,
+                    f"tipo de movimentação não reconhecido ({direction_raw})",
+                )
+            )
+            # Loud, not one more line in the list of skips: a fixed
+            # income purchase that arrives as "APLICAÇÃO" would otherwise stay
+            # out of the book without anybody noticing.
+            product = str(product_raw).strip()
+            unknown_ticker = _parse_product(product)[0]
+            amount = _parse_decimal(total_raw)
+            warnings.append(
+                ParserWarning(
+                    row=row_number,
+                    ticker=unknown_ticker,
+                    date=_parse_date(date_raw),
+                    quantity=_parse_decimal(qty_raw),
+                    message=(
+                        f"Movimentação “{movement}” ({direction_raw}) de {product} em "
+                        f"{_parse_date(date_raw):%d/%m/%Y}, R$ {_br(amount)}: tipo que o "
+                        "Lastro não conhece. A linha NÃO foi importada; se mudou a sua "
+                        "posição, lance manualmente."
+                    ),
+                    kind="unmapped",
+                )
             )
             continue
 
         ticker, asset_name, asset_class = _parse_product(str(product_raw))
+        # Read before any branch uses it: the assertion branch below once ran
+        # ahead of this line and stamped every "Atualização" with the date of
+        # the previous transaction row in the file.
+        tx_date = _parse_date(date_raw)
 
         # "Atualização" restates a position, it does not move one — so it
         # never becomes a transaction. Checked against the broker: the rows
@@ -209,8 +244,8 @@ def parse_cei_xlsx(file: BinaryIO | bytes) -> ParseResult:
                 SkippedRow(
                     row_number,
                     movement,
-                    "position statement, not a movement: compared with the "
-                    "book instead of imported",
+                    "posição informada pela B3, não é movimentação: comparada "
+                    "com a carteira em vez de importada",
                 )
             )
             continue
@@ -236,8 +271,6 @@ def parse_cei_xlsx(file: BinaryIO | bytes) -> ParseResult:
         if operation is Operation.transfer and direction == "debito":
             quantity = -quantity
 
-        tx_date = _parse_date(date_raw)
-
         # A *priced* "Transferência - Liquidação" on a lent ticker is
         # ambiguous: a real settled trade and a stock-lending recall/return are
         # identical rows in this export (defeitos 2/3). The data does not allow
@@ -257,10 +290,10 @@ def parse_cei_xlsx(file: BinaryIO | bytes) -> ParseResult:
                     date=tx_date,
                     quantity=quantity,
                     message=(
-                        f"priced 'Transferência - Liquidação' on lent ticker "
-                        f"{ticker} ({quantity} @ {unit_price} on {tx_date}): may "
-                        "be a stock-lending return, not a trade — reconcile "
-                        "manually"
+                        f"Transferência - Liquidação com preço em papel que já foi "
+                        f"emprestado: {ticker}, {_br(quantity, 0)} a R$ "
+                        f"{_br(unit_price)} em {tx_date:%d/%m/%Y}. Pode ser devolução "
+                        "de empréstimo e não negócio: confira na nota da corretora"
                     ),
                 )
             )

@@ -52,10 +52,27 @@ class PositionOut(BaseModel):
     usd_unrealized_pnl: Decimal | None = None
 
 
+class ListedAssetOut(BaseModel):
+    """An asset the book holds or held; amounts in its own currency."""
+
+    ticker: str
+    asset_name: str | None
+    asset_class: AssetClass
+    market: Market
+    section: str | None
+    currency: str
+    is_open: bool
+    first_date: date
+    last_held: date | None
+    realized_pnl: Decimal
+    income: Decimal
+
+
 class HistoryPointOut(BaseModel):
     date: date
     total_brl: Decimal
     twr_index: Decimal
+    contributed_brl: Decimal  # money in minus money out, accumulated
 
 
 class PortfolioHistoryOut(BaseModel):
@@ -77,6 +94,12 @@ class ReturnWindowOut(BaseModel):
     # book's TIR. None when CDI does not cover the window.
     cdi_value_brl: Decimal | None = None
     cdi_irr_annual_pct: float | None = None
+    # Same flows corrected by IPCA, and the TIR above inflation. Days after
+    # `ipca_month` (the last one published) repeat its rate.
+    ipca_value_brl: Decimal | None = None
+    ipca_irr_annual_pct: float | None = None
+    real_irr_annual_pct: float | None = None
+    ipca_month: date | None = None
     # Gain over the money at work (Modified Dietz), the rate that goes with
     # gain_brl; the one the month's change shows.
     dietz_pct: float | None = None
@@ -84,6 +107,34 @@ class ReturnWindowOut(BaseModel):
 
 class ReturnSummaryOut(BaseModel):
     windows: list[ReturnWindowOut]
+
+
+class AttributionPartsOut(BaseModel):
+    """gain = price + realized + income + fx + costs + unexplained, exactly."""
+
+    gain_brl: Decimal
+    price_brl: Decimal  # what is still held, price change alone
+    realized_brl: Decimal  # sales, over the value at the window's start
+    income_brl: Decimal
+    fx_brl: Decimal  # the dollar's move on what is priced in USD
+    costs_brl: Decimal  # negative
+    unexplained_brl: Decimal  # book corrections booked away from the close
+
+
+class AttributionRowOut(AttributionPartsOut):
+    key: str  # ticker, or br | us | crypto | rf
+    label: str | None
+    section: str
+    is_open: bool
+
+
+class AttributionOut(BaseModel):
+    period: str
+    start: date
+    end: date
+    total: AttributionPartsOut
+    sections: list[AttributionRowOut]
+    assets: list[AttributionRowOut]  # largest gain first
 
 
 class HealthIssueOut(BaseModel):
@@ -134,6 +185,8 @@ class AllocationOut(BaseModel):
     contribution_brl: Decimal
     has_targets: bool
     targets_updated_at: datetime | None
+    drift_pct: Decimal | None
+    drift_tolerance_pct: Decimal
     buckets: list[AllocationBucketOut]
     warnings: list[str]
 
@@ -201,6 +254,9 @@ class AssetPointOut(BaseModel):
     average_price: Decimal | None
     quantity: Decimal
     value_brl: Decimal
+    # Base 100 at the purchase, BRL, income included; None on days not held.
+    return_index: Decimal | None
+    benchmark_index: Decimal | None
 
 
 class AssetTradeOut(BaseModel):
@@ -246,6 +302,7 @@ class AssetDetailOut(BaseModel):
     weight_pct: Decimal | None
     returns: ReturnWindowOut | None
     price_adjusted_by_source: bool
+    benchmark: str | None  # cdi | ibov | ifix | sp500 | btc
     points: list[AssetPointOut]
     trades: list[AssetTradeOut]
     splits: list[AssetSplitOut]

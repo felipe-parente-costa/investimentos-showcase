@@ -172,8 +172,8 @@ def parse_lending_export_xlsx(file: BinaryIO | bytes) -> LendingExportParse:
                     SkippedRow(
                         row_number,
                         movement,
-                        "lending fee/rent line (qty 0): redundant to the "
-                        "contract collapse",
+                        "linha de taxa ou aluguel do empréstimo (quantidade 0), "
+                        "sem efeito na posição",
                     )
                 )
                 continue
@@ -356,9 +356,8 @@ def reconcile(
                 SkippedRow(
                     tx.row,
                     "Transferência - Liquidação",
-                    f"lending custody leg: {tx.operation.value} {abs(tx.quantity)} "
-                    f"@ {tx.unit_price} matches contract {contract.quantity} "
-                    f"[{contract.start}..{contract.end}]; shares never changed owner",
+                    "ida ou volta de empréstimo de ações: casa com um contrato, "
+                    "as ações não mudaram de dono",
                 )
             )
             resolved.add((tx.ticker, tx.date, abs(tx.quantity)))
@@ -374,8 +373,8 @@ def reconcile(
                 SkippedRow(
                     tx.row,
                     "Transferência - Liquidação",
-                    f"lending custody zero-leg ({tx.quantity:+}); shares never "
-                    "changed owner",
+                    "perna de custódia do empréstimo sem preço: as ações não "
+                    "mudaram de dono",
                 )
             )
             resolved.add((tx.ticker, tx.date, abs(tx.quantity)))
@@ -389,13 +388,16 @@ def reconcile(
     # Rebuild warnings from the reconciler's point of view.
     warnings = []
     for warning in result.warnings:
+        if warning.kind != "lending":
+            warnings.append(warning)  # not about lending: nothing to rule on
+            continue
         key = (warning.ticker, warning.date, abs(warning.quantity))
         if key in resolved:
             continue  # classified as custody: warning resolved
         if key in kept_with_warning:
             warning.message += (
-                " [reconciler: matched a contract whose slot is taken; kept as "
-                "trade — confirm on the brokerage note]"
+                ". Há contrato com esta quantidade, mas ele já explica outra "
+                "linha; mantida como compra ou venda"
             )
             warnings.append(warning)
             continue
@@ -403,8 +405,8 @@ def reconcile(
             continue  # user-adjudicated real trade
         if warning.date > horizon:
             warning.message += (
-                " [reconciler: dated beyond the lending-events export horizon "
-                f"({horizon}); export a fresh 'Outros' file to classify]"
+                f". Posterior ao último evento de empréstimo conhecido "
+                f"({horizon:%d/%m/%Y}); um extrato mais novo da B3 resolve"
             )
             warnings.append(warning)
             stats.unmatched_after_horizon += 1

@@ -5,7 +5,8 @@ The pop-ups read GET /alerts; the scheduler evaluates every five minutes
 runs it at once, so a rule just created can fire without waiting.
 """
 
-from datetime import datetime, timezone
+import re
+from datetime import date, datetime, timezone
 from decimal import Decimal
 from urllib.parse import quote
 
@@ -16,17 +17,19 @@ from sqlalchemy.orm import Session
 
 from app.api.portfolio import allocation_values, get_portfolio, portfolio_health
 from app.core.db import get_db
-from app.models.alert import AlertRule
+from app.models.alert import Alert, AlertRule
 from app.services.alerts import Observation, evaluate, mark_seen, recent
 from app.services.allocation import build_allocation
 from app.services.data_health import WARNING
 from app.services.history import today_sp
 from app.services.income_calendar import build_income_calendar
+from app.services.quotes import SAO_PAULO
 
 router = APIRouter(prefix="/alerts")
 
 KIND_LABELS = {"dividend": "dividendo", "jcp": "JCP", "yield": "rendimento", "other": "provento"}
 CURRENCY_SYMBOL = {"BRL": "R$", "USD": "US$"}
+_DUE = re.compile(r"líquidos a receber em (\d{2}/\d{2}/\d{4})")
 QUOTES_HOLD = 30  # minutes stale quotes must last before they pop up
 
 
@@ -107,7 +110,7 @@ def collect_observations(db: Session) -> list[Observation]:
                         f"Peso {_points(bucket.weight_pct)}% contra meta de {_points(bucket.target_pct)}%."
                         + (" O próximo aporte aqui aproxima da meta." if under else " Aportes nos outros segmentos aproximam da meta.")
                     ),
-                    link="#/alocacao",
+                    link="#/planejamento",
                 )
             )
 
@@ -174,6 +177,27 @@ def collect_observations(db: Session) -> list[Observation]:
     return observations
 
 
+def _current_wording(alert: Alert, today: date) -> tuple[str, str]:
+    """An alert keeps the words of the day it fired, and stays in the bell for
+    weeks: "a receber em 21/12" still read as future on 25/12. The date is
+    said to have been the announced one, not that the money arrived — only
+    the statement knows that."""
+    title, message = alert.title, alert.message
+    if alert.kind != "dividend":
+        return title, message
+    due = _DUE.search(message)
+    if due and datetime.strptime(due.group(1), "%d/%m/%Y").date() < today:
+        message = _DUE.sub(r"líquidos, com pagamento marcado para \1", message)
+    created = alert.created_at
+    if created.tzinfo is None:
+        created = created.replace(tzinfo=timezone.utc)
+    day = created.astimezone(SAO_PAULO).date()
+    if title.startswith("Hoje cai ") and day < today:
+        title = f"{title.removeprefix('Hoje cai ')}: pagamento em {_date(day)}"
+        title = title[0].upper() + title[1:]
+    return title, message
+
+
 def run_evaluation(db: Session) -> int:
     return len(evaluate(db, collect_observations(db)))
 
@@ -225,7 +249,13 @@ class RulesOut(BaseModel):
 @router.get("", response_model=AlertsOut)
 def list_alerts(limit: int = 50, db: Session = Depends(get_db)) -> AlertsOut:
     unread, items = recent(db, max(1, min(limit, 200)))
-    return AlertsOut(unread=unread, items=items)
+    today = today_sp()
+    out = []
+    for alert in items:
+        item = AlertOut.model_validate(alert)
+        item.title, item.message = _current_wording(alert, today)
+        out.append(item)
+    return AlertsOut(unread=unread, items=out)
 
 
 @router.post("/seen", response_model=AlertsOut)

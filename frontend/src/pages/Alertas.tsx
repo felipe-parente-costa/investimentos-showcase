@@ -7,18 +7,21 @@ import {
   getAlertRules,
   getPortfolio,
   setAllocationAlert,
+  type Alert,
   type AlertRules,
   type Position,
 } from '../api/client'
+import { STATIC_DEMO } from '../api/staticDemo'
 import { SkeletonRows } from '../components/Skeleton'
 import TickerLink from '../components/TickerLink'
-import { formatMoney, parseDecimalInput } from '../lib/format'
-import { STATIC_DEMO } from '../api/staticDemo'
+import { alertAccent, loadAlerts, markSeen, useAlerts } from '../lib/alerts'
+import { goToHash } from '../lib/navigation'
+import { formatMoment, formatMoney, maskText, parseDecimalInput } from '../lib/format'
 
-// Uma regra nova pode já estar valendo: avalia na hora e avisa o sino.
+// Uma regra nova pode já estar valendo: avalia na hora e relê a lista.
 function refreshAlerts() {
   evaluateAlerts()
-    .then(() => window.dispatchEvent(new Event('lastro:alerts-changed')))
+    .then(loadAlerts)
     .catch(() => undefined)
 }
 
@@ -29,7 +32,7 @@ function parseNumber(text: string): string | null {
 
 const SECTION = 'rounded-xl border border-slate-800 bg-slate-900 p-4 sm:p-6'
 const INPUT =
-  'rounded-md border border-slate-700 bg-slate-950 px-2 py-1 text-sm text-slate-100 placeholder:text-slate-600'
+  'rounded-md border border-slate-700 bg-slate-950 px-2 py-1 text-sm text-slate-100 placeholder:text-slate-500'
 
 export default function Alertas() {
   const [rules, setRules] = useState<AlertRules | null>(null)
@@ -92,16 +95,18 @@ export default function Alertas() {
   return (
     <main className="mx-auto max-w-3xl space-y-6 p-4 sm:p-6">
       <div>
-        <h2 className="font-display text-lg font-semibold">Alertas</h2>
+        <h2 className="font-display text-xl font-semibold">Alertas</h2>
         <p className="mt-1 text-sm text-slate-400">
           Cada alerta aparece uma vez, como pop-up, quando a condição começa — e de novo só
-          se ela parar e voltar. O histórico fica no sino do cabeçalho.
+          se ela parar e voltar. O histórico fica na lista abaixo.
         </p>
       </div>
 
       {error && (
-        <div className="rounded-xl border border-red-900 bg-red-950/40 p-3 text-sm text-red-300">{error}</div>
+        <div className="rounded-xl border border-red-900 bg-alarm p-3 text-sm text-red-300">{error}</div>
       )}
+
+      <AlertList />
 
       <section className={SECTION}>
         <p className="text-section">Preço de um ativo</p>
@@ -143,7 +148,7 @@ export default function Alertas() {
             type="button"
             disabled={!chosen || !value}
             onClick={addRule}
-            className="rounded-lg bg-sky-600 px-3 py-1.5 text-sm font-medium text-slate-950 hover:bg-sky-500 disabled:opacity-50"
+            className="rounded-lg bg-sky-600 px-3 py-1.5 text-sm font-medium text-inkbrass hover:bg-sky-500 disabled:opacity-50"
           >
             Criar alerta
           </button>
@@ -186,7 +191,7 @@ export default function Alertas() {
         <p className="text-section">Desvio da meta de alocação</p>
         <p className="mt-1 text-sm text-slate-400">
           Avisa quando um segmento ficar a mais de tantos pontos da meta definida na tela{' '}
-          <a href="#/alocacao" className="text-sky-300 hover:text-sky-200">Alocação</a>.
+          <a href="#/planejamento" className="text-sky-300 hover:text-sky-200">Planejamento</a>.
         </p>
         <div className={`mt-3 flex-wrap items-end gap-2 ${STATIC_DEMO ? 'hidden' : 'flex'}`}>
           <label className="flex flex-col gap-1">
@@ -203,7 +208,7 @@ export default function Alertas() {
             type="button"
             disabled={!allocationValue}
             onClick={() => apply(setAllocationAlert(allocationValue))}
-            className="rounded-lg bg-sky-600 px-3 py-1.5 text-sm font-medium text-slate-950 hover:bg-sky-500 disabled:opacity-50"
+            className="rounded-lg bg-sky-600 px-3 py-1.5 text-sm font-medium text-inkbrass hover:bg-sky-500 disabled:opacity-50"
           >
             Salvar
           </button>
@@ -244,5 +249,81 @@ export default function Alertas() {
         </ul>
       </section>
     </main>
+  )
+}
+
+const SHOWN = 8
+
+// O que já disparou, do mais novo ao mais antigo. Clicar marca como visto e
+// leva à tela do assunto.
+function AlertList() {
+  const data = useAlerts()
+  const [all, setAll] = useState(false)
+  if (!data) return null
+  const items = all ? data.items : data.items.slice(0, SHOWN)
+
+  function open(alert: Alert) {
+    if (alert.seen_at == null) {
+      markSeen(alert.id)
+    }
+    if (alert.link) goToHash(alert.link)
+  }
+
+  return (
+    <section className="overflow-hidden rounded-xl border border-slate-800 bg-slate-900">
+      <div className="flex flex-wrap items-baseline justify-between gap-2 px-4 py-3 sm:px-6">
+        <p className="text-section">
+          {data.unread > 0
+            ? `${data.unread} ${data.unread === 1 ? 'alerta não visto' : 'alertas não vistos'}`
+            : 'Nenhum alerta novo'}
+        </p>
+        {data.unread > 0 && (
+          <button
+            type="button"
+            onClick={() => markSeen(null)}
+            className="text-xs text-sky-400 hover:underline"
+          >
+            Marcar todos como vistos
+          </button>
+        )}
+      </div>
+      {items.length > 0 && (
+        <ul className="border-t border-slate-800">
+          {items.map((alert) => (
+            <li
+              key={alert.id}
+              className={`border-b border-l-2 border-b-slate-800/60 last:border-b-0 ${
+                alert.seen_at ? 'border-l-transparent' : alertAccent(alert)
+              }`}
+            >
+              <button
+                type="button"
+                onClick={() => open(alert)}
+                className="block w-full px-4 py-2.5 text-left hover:bg-slate-800/40 sm:px-6"
+              >
+                <span className="flex items-baseline justify-between gap-3">
+                  <span
+                    className={`text-sm ${alert.seen_at ? 'text-slate-400' : 'font-medium text-slate-100'}`}
+                  >
+                    {maskText(alert.title)}
+                  </span>
+                  <span className="shrink-0 text-xs text-slate-500">{formatMoment(alert.created_at)}</span>
+                </span>
+                <span className="mt-0.5 block text-xs text-slate-500">{maskText(alert.message)}</span>
+              </button>
+            </li>
+          ))}
+        </ul>
+      )}
+      {data.items.length > SHOWN && (
+        <button
+          type="button"
+          onClick={() => setAll((value) => !value)}
+          className="w-full border-t border-slate-800 px-4 py-2 text-xs text-sky-400 hover:underline"
+        >
+          {all ? 'Mostrar só os recentes' : `Mostrar os ${data.items.length}`}
+        </button>
+      )}
+    </section>
   )
 }

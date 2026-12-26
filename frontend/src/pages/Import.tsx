@@ -237,9 +237,9 @@ export default function Import({ onGoToDashboard }: Props) {
   }
 
   return (
-    <main className="mx-auto max-w-3xl space-y-6 p-6">
+    <main className="mx-auto max-w-3xl space-y-6 p-4 sm:p-6">
       <div>
-        <h2 className="font-display text-lg font-semibold">Importar transações</h2>
+        <h2 className="font-display text-xl font-semibold">Importar transações</h2>
         <p className="mt-1 text-sm text-slate-400">
           Escolha a fonte e envie o arquivo exportado. Reimportar o mesmo arquivo
           não duplica nada.
@@ -264,13 +264,13 @@ export default function Import({ onGoToDashboard }: Props) {
             <span className="mt-0.5 block text-xs text-slate-400">
               {option.description}
             </span>
-            <span className="mt-1 block text-xs text-slate-600">{option.accept}</span>
+            <span className="mt-1 block text-xs text-slate-500">{option.accept}</span>
           </button>
         ))}
       </div>
 
       {source.help && (
-        <div className="rounded-xl border border-amber-700 bg-amber-950/40 p-3 text-xs text-amber-200">
+        <div className="rounded-xl border border-slate-800 bg-slate-900 p-4 text-sm text-slate-300">
           {source.help}
         </div>
       )}
@@ -353,7 +353,7 @@ export default function Import({ onGoToDashboard }: Props) {
       </div>
 
       {error && (
-        <div className="rounded-xl border border-red-900 bg-red-950/40 p-4 text-sm text-red-300">
+        <div className="rounded-xl border border-red-900 bg-alarm p-4 text-sm text-red-300">
           {error}
         </div>
       )}
@@ -439,7 +439,7 @@ export default function Import({ onGoToDashboard }: Props) {
           )}
 
           {result.warnings.length > 0 && !warningsDismissed && (
-            <div className="rounded-xl border border-amber-700 bg-amber-950/40 p-4">
+            <div className="rounded-xl border border-amber-700 bg-notice p-4">
               <div className="flex items-start justify-between gap-4">
                 <div>
                   <p className="text-sm font-semibold text-amber-300">
@@ -448,10 +448,9 @@ export default function Import({ onGoToDashboard }: Props) {
                     reconciliação manual
                   </p>
                   <p className="mt-1 text-xs text-amber-200/80">
-                    O parser manteve estas linhas como compra/venda, mas elas
-                    podem ser pernas de empréstimo de ativos. Confira a
-                    quantidade e o preço médio dos tickers abaixo após o
-                    import.
+                    Linhas do arquivo que o Lastro não consegue decidir sozinho.
+                    Cada aviso diz o que veio no extrato e o que foi feito com a
+                    linha; confira os ativos abaixo na corretora.
                   </p>
                 </div>
                 <button

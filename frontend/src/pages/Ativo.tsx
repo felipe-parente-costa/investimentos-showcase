@@ -11,9 +11,13 @@ import {
   XAxis,
   YAxis,
 } from 'recharts'
-import { ApiError, getAsset, type AssetDetail, type Operation } from '../api/client'
+import { ApiError, getAsset, type AssetDetail, type Operation, type Transaction } from '../api/client'
+import AdjustmentsToggle from '../components/AdjustmentsToggle'
+import Info from '../components/Info'
+import PeriodPicker from '../components/PeriodPicker'
 import { SkeletonCard, SkeletonChart, SkeletonRows } from '../components/Skeleton'
-import { classColor } from '../lib/colors'
+import TwoLines from '../components/TwoLines'
+import { BENCHMARK_COLORS, classColor } from '../lib/colors'
 import {
   ASSET_CLASS_LABELS,
   OPERATION_LABELS,
@@ -24,8 +28,22 @@ import {
   formatQuantity,
   formatSignedPercent,
   prettifyInstitution,
+  moneyTick,
+  minus,
 } from '../lib/format'
-import { PERIOD_OPTIONS, filterByPeriod, type Period } from '../lib/periods'
+import type { TermKey } from '../lib/glossary'
+import { filterByPeriod, usePeriod } from '../lib/periods'
+import { WEB_COPY } from '../lib/webCopy'
+
+// O FII é lido contra o XFIX11, o ETF que segue o IFIX (o índice em si não
+// tem série gratuita); a cor é a do IBOV, a referência do Brasil.
+const INDEXES = {
+  cdi: { label: 'CDI', color: BENCHMARK_COLORS.cdi },
+  ibov: { label: 'IBOV', color: BENCHMARK_COLORS.ibov },
+  ifix: { label: 'IFIX (XFIX11)', color: BENCHMARK_COLORS.ibov },
+  sp500: { label: 'S&P 500 em reais', color: BENCHMARK_COLORS.sp500 },
+  btc: { label: 'BTC', color: BENCHMARK_COLORS.btc },
+} as const
 
 const INCOME_OPS: Operation[] = ['dividend', 'jcp', 'yield']
 const ROWS_COLLAPSED = 12
@@ -80,17 +98,20 @@ function Card({
   value,
   sub,
   tone = 'text-slate-100',
-  title,
+  info,
 }: {
   label: string
   value: string
   sub?: string
   tone?: string
-  title?: string
+  info?: TermKey
 }) {
   return (
-    <div className="rounded-xl border border-slate-800 bg-slate-900 p-4 sm:p-6" title={title}>
-      <p className="text-caption text-slate-400">{label}</p>
+    <div className="rounded-xl border border-slate-800 bg-slate-900 p-4 sm:p-6">
+      <p className="text-caption text-slate-400">
+        {label}
+        {info && <Info term={info} />}
+      </p>
       <p className={`mt-1 text-lg font-semibold tabular-nums sm:text-xl ${tone}`}>{value}</p>
       {sub && <p className="mt-1 text-caption text-slate-500">{sub}</p>}
     </div>
@@ -100,8 +121,10 @@ function Card({
 export default function Ativo({ ticker }: { ticker: string }) {
   const [detail, setDetail] = useState<AssetDetail | null>(null)
   const [error, setError] = useState<string | null>(null)
-  const [period, setPeriod] = useState<Period>('max')
+  const [period, setPeriod] = usePeriod(detail?.is_open === false ? 'MAX' : undefined)
+  const [view, setView] = useState<'price' | 'index'>('price')
   const [showAll, setShowAll] = useState(false)
+  const [showAdjustments, setShowAdjustments] = useState(false)
 
   useEffect(() => {
     let cancelled = false
@@ -136,6 +159,8 @@ export default function Ativo({ ticker }: { ticker: string }) {
         close: p.close != null ? Number(p.close) : null,
         average: p.average_price != null ? Number(p.average_price) : null,
         quantity: Number(p.quantity),
+        asset: p.return_index != null ? Number(p.return_index) : null,
+        index: p.benchmark_index != null ? Number(p.benchmark_index) : null,
         buy: trade?.side === 'buy' ? Number(trade.price) : null,
         sell: trade?.side === 'sell' ? Number(trade.price) : null,
         tradeQty: trade ? Number(trade.quantity) : 0,
@@ -158,7 +183,7 @@ export default function Ativo({ ticker }: { ticker: string }) {
     return (
       <main className="mx-auto max-w-6xl space-y-6 p-4 sm:p-6">
         <BackLink />
-        <div className="rounded-xl border border-red-900 bg-red-950/40 p-4 text-sm text-red-300">
+        <div className="rounded-xl border border-red-900 bg-alarm p-4 text-sm text-red-300">
           {error}
         </div>
       </main>
@@ -193,11 +218,27 @@ export default function Ativo({ ticker }: { ticker: string }) {
   const returns = detail.returns
   const visible = filterByPeriod(chart, period)
   const hasPrice = chart.some((p) => p.close != null)
-  const rows = showAll ? detail.transactions : detail.transactions.slice(0, ROWS_COLLAPSED)
+  const versus = detail.benchmark != null ? INDEXES[detail.benchmark] : null
+  const comparing = view === 'index' && versus != null
+  // Os dois partem de zero no primeiro dia visível em carteira.
+  const base = visible.find((p) => p.asset != null && p.index != null)
+  const compared = base
+    ? visible.map((p) => ({
+        date: p.date,
+        asset: p.asset != null && p.date >= base.date ? (p.asset / base.asset! - 1) * 100 : null,
+        index: p.index != null && p.date >= base.date ? (p.index / base.index! - 1) * 100 : null,
+      }))
+    : []
+  const last = compared.findLast((p) => p.asset != null && p.index != null)
+  const hidden = detail.transactions.filter((tx) => tx.is_adjustment).length
+  const ledger = showAdjustments
+    ? detail.transactions
+    : detail.transactions.filter((tx) => !tx.is_adjustment)
+  const rows = showAll ? ledger : ledger.slice(0, ROWS_COLLAPSED)
   const classLabel =
     detail.asset_class === 'stock'
       ? detail.market === 'us'
-        ? 'Stocks'
+        ? 'Ações EUA'
         : 'Ações'
       : ASSET_CLASS_LABELS[detail.asset_class]
 
@@ -224,9 +265,11 @@ export default function Ativo({ ticker }: { ticker: string }) {
           {detail.sector && detail.sector !== classLabel && (
             <span className="rounded-md border border-slate-700 px-2 py-1">{detail.sector}</span>
           )}
-          <span className="rounded-md border border-slate-700 px-2 py-1">
-            {prettifyInstitution(detail.institution)}
-          </span>
+          {!WEB_COPY && (
+            <span className="rounded-md border border-slate-700 px-2 py-1">
+              {prettifyInstitution(detail.institution)}
+            </span>
+          )}
           {!detail.is_open && detail.last_held && (
             <span className="rounded-md border border-slate-700 bg-slate-800 px-2 py-1 text-slate-200">
               Posição encerrada em {formatDate(detail.last_held)}
@@ -272,7 +315,7 @@ export default function Ativo({ ticker }: { ticker: string }) {
                 }`
               : undefined
           }
-          title="Quanto a posição de hoje vale acima do que custou. Não inclui proventos nem ganho já realizado."
+          info="naoRealizado"
         />
         <Card
           label="Rentabilidade (TIR)"
@@ -287,7 +330,7 @@ export default function Ativo({ ticker }: { ticker: string }) {
               ? `ganho ${formatMoney(returns.gain_brl)} · TWR ${formatSignedPercent(returns.twr_pct)}`
               : undefined
           }
-          title="Taxa anual que leva cada compra, na sua data, ao valor de hoje, contando vendas e proventos. Em reais, câmbio incluído."
+          info="tir"
         />
         <Card
           label="Proventos recebidos"
@@ -302,7 +345,7 @@ export default function Ativo({ ticker }: { ticker: string }) {
               ? `${formatPercent(Number(detail.yield_on_cost_pct))} sobre o custo`
               : undefined
           }
-          title="Proventos dos últimos 12 meses sobre o valor de mercado; abaixo, sobre o que a posição custou (yield on cost)."
+          info="dy"
         />
         <Card
           label="Peso na carteira"
@@ -318,31 +361,39 @@ export default function Ativo({ ticker }: { ticker: string }) {
           value={formatDate(detail.first_date)}
           sub={`${
             detail.last_held ? `até ${formatDate(detail.last_held)} · ` : ''
-          }${detail.transactions.length} lançamentos`}
+          }${ledger.length} lançamentos`}
         />
       </div>
 
       {hasPrice && (
         <div className="rounded-xl border border-slate-800 bg-slate-900 p-4 sm:p-6">
           <div className="mb-1 flex flex-wrap items-center justify-between gap-2">
-            <p className="text-section">Preço e preço médio</p>
-            <div className="flex gap-1">
-              {PERIOD_OPTIONS.map((option) => (
+            <div className="flex items-center gap-3">
+              <p className="text-section">
+                {comparing ? `Rentabilidade contra o ${versus.label}` : 'Preço e preço médio'}
+              </p>
+              {versus && (
                 <button
-                  key={option.value}
                   type="button"
-                  onClick={() => setPeriod(option.value)}
-                  className={`rounded-md px-2 py-1 text-xs ${
-                    period === option.value
-                      ? 'bg-slate-700 text-slate-100'
-                      : 'text-slate-400 hover:bg-slate-800'
-                  }`}
+                  onClick={() => setView(comparing ? 'price' : 'index')}
+                  className="text-caption text-sky-400 hover:underline"
                 >
-                  {option.label}
+                  {comparing ? 'Ver o preço' : `Comparar com o ${versus.label}`}
                 </button>
-              ))}
+              )}
             </div>
+            <PeriodPicker value={period} onChange={setPeriod} />
           </div>
+          {comparing ? (
+            <IndexComparison
+              rows={compared}
+              ticker={detail.ticker}
+              color={color}
+              index={versus}
+              last={last}
+            />
+          ) : (
+            <>
           <div className="mb-3 flex flex-wrap items-center gap-x-4 gap-y-1 text-caption text-slate-400">
             <span className="flex items-center gap-1.5">
               <span className="inline-block h-0.5 w-4" style={{ backgroundColor: color }} />
@@ -379,9 +430,9 @@ export default function Ativo({ ticker }: { ticker: string }) {
                 />
                 <YAxis
                   domain={['auto', 'auto']}
-                  tickFormatter={(value: number) =>
-                    new Intl.NumberFormat('pt-BR', { maximumFractionDigits: value < 100 ? 2 : 0 }).format(value)
-                  }
+                  tickFormatter={moneyTick((value) =>
+                    new Intl.NumberFormat('pt-BR', { maximumFractionDigits: value < 100 ? 2 : 0 }).format(value),
+                  )}
                   tick={{ fill: 'var(--color-slate-500)', fontSize: 12 }}
                   axisLine={false}
                   tickLine={false}
@@ -408,7 +459,7 @@ export default function Ativo({ ticker }: { ticker: string }) {
                     label={{
                       value: splitLabel(Number(split.ratio)),
                       fill: 'var(--color-slate-500)',
-                      fontSize: 11,
+                      fontSize: 12,
                       position: 'insideTopRight',
                     }}
                   />
@@ -454,7 +505,9 @@ export default function Ativo({ ticker }: { ticker: string }) {
             {detail.splits.length > 0 &&
               ' Preços, preço médio e marcas anteriores a um desdobramento estão na base de cotas de hoje (divididos pela proporção), para a linha não despencar na data.'}
           </p>
-          {detail.price_adjusted_by_source && (
+            </>
+          )}
+          {!comparing && detail.price_adjusted_by_source && (
             <p className="mt-1 text-caption text-amber-400/90">
               A série de preço deste ativo veio da fonte já ajustada por eventos posteriores
               (bonificação ou desdobramento), então as marcas podem ficar afastadas da linha. O
@@ -483,9 +536,9 @@ export default function Ativo({ ticker }: { ticker: string }) {
                   tickLine={false}
                 />
                 <YAxis
-                  tickFormatter={(value: number) =>
-                    new Intl.NumberFormat('pt-BR', { maximumFractionDigits: 0 }).format(value)
-                  }
+                  tickFormatter={moneyTick((value) =>
+                    new Intl.NumberFormat('pt-BR', { maximumFractionDigits: 0 }).format(value),
+                  )}
                   tick={{ fill: 'var(--color-slate-500)', fontSize: 12 }}
                   axisLine={false}
                   tickLine={false}
@@ -498,7 +551,7 @@ export default function Ativo({ ticker }: { ticker: string }) {
                 />
                 <Bar
                   dataKey="total"
-                  fill="var(--color-contrib-yield)"
+                  fill="var(--color-green-400)"
                   radius={[3, 3, 0, 0]}
                   maxBarSize={56}
                   isAnimationActive={false}
@@ -510,8 +563,28 @@ export default function Ativo({ ticker }: { ticker: string }) {
       )}
 
       <div className="overflow-x-auto rounded-xl border border-slate-800 bg-slate-900">
-        <p className="px-4 pt-4 text-section sm:px-6">Lançamentos</p>
-        <table className="mt-2 w-full text-sm">
+        <div className="flex flex-wrap items-center justify-between gap-2 px-4 pt-4 sm:px-6">
+          <p className="text-section">{WEB_COPY ? 'Histórico' : 'Lançamentos'}</p>
+          {hidden > 0 && (
+            <AdjustmentsToggle
+              shown={showAdjustments}
+              hidden={hidden}
+              onChange={setShowAdjustments}
+            />
+          )}
+        </div>
+        <ul className="mt-2 divide-y divide-slate-800/60 border-t border-slate-800 text-sm sm:hidden">
+          {rows.map((tx) => (
+            <TwoLines
+              key={tx.id}
+              title={<OperationName tx={tx} />}
+              value={formatMoney(tx.total_value, tx.currency)}
+              left={formatDate(tx.date)}
+              right={quantityAndPrice(tx)}
+            />
+          ))}
+        </ul>
+        <table className="mt-2 hidden w-full text-sm sm:table">
           <thead>
             <tr className="border-b border-slate-800 text-left text-caption text-slate-400">
               <th className="px-4 py-2 font-normal sm:px-6">Data</th>
@@ -519,7 +592,7 @@ export default function Ativo({ ticker }: { ticker: string }) {
               <th className="px-4 py-2 text-right font-normal">Quantidade</th>
               <th className="px-4 py-2 text-right font-normal">Preço</th>
               <th className="px-4 py-2 text-right font-normal">Total</th>
-              <th className="px-4 py-2 font-normal sm:px-6">Fonte</th>
+              {!WEB_COPY && <th className="px-4 py-2 font-normal sm:px-6">Fonte</th>}
             </tr>
           </thead>
           <tbody>
@@ -527,15 +600,7 @@ export default function Ativo({ ticker }: { ticker: string }) {
               <tr key={tx.id} className="border-b border-slate-800/60 last:border-b-0">
                 <td className="px-4 py-2 tabular-nums sm:px-6">{formatDate(tx.date)}</td>
                 <td className="px-4 py-2">
-                  {OPERATION_LABELS[tx.operation]}
-                  {tx.source === 'manual' && (tx.notes ?? '').trimStart().startsWith('[') && (
-                    <span
-                      title={tx.notes ?? undefined}
-                      className="ml-2 rounded bg-slate-500/20 px-1.5 py-0.5 text-[10px] font-semibold uppercase tracking-wide text-slate-300"
-                    >
-                      ajuste
-                    </span>
-                  )}
+                  <OperationName tx={tx} />
                 </td>
                 <td className="px-4 py-2 text-right tabular-nums">{formatQuantity(tx.quantity)}</td>
                 <td className="px-4 py-2 text-right tabular-nums">
@@ -544,22 +609,144 @@ export default function Ativo({ ticker }: { ticker: string }) {
                 <td className="px-4 py-2 text-right tabular-nums">
                   {formatMoney(tx.total_value, tx.currency)}
                 </td>
-                <td className="px-4 py-2 text-slate-400 sm:px-6">{SOURCE_LABELS[tx.source]}</td>
+                {!WEB_COPY && (
+                  <td className="px-4 py-2 text-slate-400 sm:px-6">{SOURCE_LABELS[tx.source]}</td>
+                )}
               </tr>
             ))}
           </tbody>
         </table>
-        {detail.transactions.length > ROWS_COLLAPSED && (
+        {ledger.length > ROWS_COLLAPSED && (
           <button
             type="button"
             onClick={() => setShowAll((value) => !value)}
             className="w-full border-t border-slate-800 px-4 py-2.5 text-sm text-slate-300 hover:bg-slate-800/40"
           >
-            {showAll ? 'Mostrar só os mais recentes' : `Ver os ${detail.transactions.length} lançamentos`}
+            {showAll ? 'Mostrar só os mais recentes' : `Ver os ${ledger.length} lançamentos`}
           </button>
         )}
       </div>
     </main>
+  )
+}
+
+function OperationName({ tx }: { tx: Transaction }) {
+  return (
+    <>
+      {OPERATION_LABELS[tx.operation]}
+      {tx.is_adjustment && (
+        <span
+          title={tx.notes ?? undefined}
+          className="ml-2 rounded bg-slate-500/20 px-1.5 py-0.5 text-xs font-medium text-slate-300"
+        >
+          ajuste
+        </span>
+      )}
+    </>
+  )
+}
+
+// "30 × R$ 17,42"; provento lançado só pelo valor não tem quantidade.
+function quantityAndPrice(tx: Transaction): string {
+  if (Number(tx.quantity) === 0) return ''
+  const quantity = formatQuantity(tx.quantity)
+  return Number(tx.unit_price) > 0
+    ? `${quantity} × ${formatMoney(tx.unit_price, tx.currency)}`
+    : quantity
+}
+
+interface ComparedDay {
+  date: string
+  asset: number | null
+  index: number | null
+}
+
+// O retorno do ativo com proventos e câmbio, ao lado do índice nos mesmos
+// dias. Pontos percentuais acumulados, partindo de zero.
+function IndexComparison({
+  rows,
+  ticker,
+  color,
+  index,
+  last,
+}: {
+  rows: ComparedDay[]
+  ticker: string
+  color: string
+  index: { label: string; color: string }
+  last: ComparedDay | undefined
+}) {
+  if (!last) {
+    return (
+      <p className="py-6 text-sm text-slate-500">
+        O ativo não esteve na carteira neste período.
+      </p>
+    )
+  }
+  const final = (value: number | null) => formatSignedPercent((value ?? 0) / 100)
+  return (
+    <>
+      <div className="mb-3 flex flex-wrap items-center gap-x-4 gap-y-1 text-caption text-slate-400">
+        <span className="flex items-center gap-1.5">
+          <span className="inline-block h-0.5 w-4" style={{ backgroundColor: color }} />
+          {ticker} {final(last.asset)}
+        </span>
+        <span className="flex items-center gap-1.5">
+          <span className="inline-block w-4 border-t-2 border-dashed" style={{ borderColor: index.color }} />
+          {index.label} {final(last.index)}
+        </span>
+      </div>
+      <div className="h-80">
+        <ResponsiveContainer width="100%" height="100%">
+          <ComposedChart data={rows} margin={{ top: 8, right: 8, bottom: 0, left: 8 }}>
+            <CartesianGrid stroke="var(--color-slate-800)" vertical={false} />
+            <XAxis
+              dataKey="date"
+              tickFormatter={axisDate}
+              tick={{ fill: 'var(--color-slate-500)', fontSize: 12 }}
+              axisLine={{ stroke: 'var(--color-slate-700)' }}
+              tickLine={false}
+              minTickGap={48}
+            />
+            <YAxis
+              tickFormatter={(value: number) => minus(`${value.toFixed(0)}%`)}
+              tick={{ fill: 'var(--color-slate-500)', fontSize: 12 }}
+              axisLine={false}
+              tickLine={false}
+              width={64}
+            />
+            <ReferenceLine y={0} stroke="var(--color-slate-600)" />
+            <Tooltip
+              contentStyle={TOOLTIP_STYLE}
+              labelFormatter={(label) => formatDate(String(label))}
+              formatter={(value, name) => [
+                final(Number(value)),
+                name === 'asset' ? ticker : index.label,
+              ]}
+            />
+            <Line
+              dataKey="asset"
+              stroke={color}
+              strokeWidth={2}
+              dot={false}
+              isAnimationActive={false}
+            />
+            <Line
+              dataKey="index"
+              stroke={index.color}
+              strokeWidth={1.5}
+              strokeDasharray="4 3"
+              dot={false}
+              isAnimationActive={false}
+            />
+          </ComposedChart>
+        </ResponsiveContainer>
+      </div>
+      <p className="mt-2 text-caption text-slate-500">
+        Em reais, com proventos e câmbio, sem o efeito do tamanho dos aportes (TWR). O índice só
+        corre nos dias em que o ativo esteve na carteira.
+      </p>
+    </>
   )
 }
 

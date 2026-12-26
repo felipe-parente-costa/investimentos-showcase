@@ -1,4 +1,9 @@
-"""Monthly report endpoints: list snapshots, fetch one, generate on demand."""
+"""Report endpoints: the years and the months.
+
+A completed month is read from its stored snapshot (the reconciler job
+creates it and keeps it current). The running month is computed on every
+request, as of today, and stored nowhere: a stored photo of it went stale
+the next day and contradicted the annual report."""
 
 import re
 from datetime import datetime, timezone
@@ -17,7 +22,8 @@ from app.schemas.reports import (
     SnapshotSummaryOut,
 )
 from app.services.annual_reports import build_annual_reports
-from app.services.reports import generate_monthly_snapshot
+from app.services.history import today_sp
+from app.services.reports import SnapshotData, build_snapshot_data
 
 router = APIRouter(prefix="/reports")
 
@@ -35,7 +41,14 @@ def _pct(value: Decimal | None) -> Decimal | None:
     return value.quantize(PCT) if value is not None else None
 
 
-def _summary(snapshot: MonthlySnapshot) -> SnapshotSummaryOut:
+def _current_month() -> str:
+    # São Paulo's date: after 21:00 on the last day of a month the UTC date
+    # is already next month.
+    today = today_sp()
+    return f"{today.year:04d}-{today.month:02d}"
+
+
+def _summary(snapshot: MonthlySnapshot | SnapshotData) -> SnapshotSummaryOut:
     return SnapshotSummaryOut(
         year_month=snapshot.year_month,
         as_of_date=snapshot.as_of_date,
@@ -46,12 +59,13 @@ def _summary(snapshot: MonthlySnapshot) -> SnapshotSummaryOut:
     )
 
 
-def _detail(snapshot: MonthlySnapshot) -> SnapshotDetailOut:
+def _detail(snapshot: MonthlySnapshot | SnapshotData) -> SnapshotDetailOut:
+    stored = isinstance(snapshot, MonthlySnapshot)
     return SnapshotDetailOut(
         **_summary(snapshot).model_dump(),
-        created_at=snapshot.created_at,
-        last_recomputed_at=snapshot.last_recomputed_at,
-        recompute_reason=snapshot.recompute_reason,
+        created_at=snapshot.created_at if stored else datetime.now(timezone.utc),
+        last_recomputed_at=snapshot.last_recomputed_at if stored else None,
+        recompute_reason=snapshot.recompute_reason if stored else None,
         positions=snapshot.payload.get("positions", []),
         allocation_class=snapshot.payload.get("allocation_class", {}),
         allocation_currency=snapshot.payload.get("allocation_currency", {}),
@@ -69,33 +83,31 @@ def list_annual(db: Session = Depends(get_db)) -> AnnualReportsOut:
 
 @router.get("/monthly", response_model=SnapshotListOut)
 def list_monthly(db: Session = Depends(get_db)) -> SnapshotListOut:
-    snapshots = (
-        db.execute(select(MonthlySnapshot).order_by(MonthlySnapshot.year_month))
-        .scalars()
-        .all()
+    # Up to and without the running month: a row of it may still exist, from
+    # when a button stored one.
+    items: list[MonthlySnapshot | SnapshotData] = list(
+        db.execute(
+            select(MonthlySnapshot)
+            .where(MonthlySnapshot.year_month < _current_month())
+            .order_by(MonthlySnapshot.year_month)
+        ).scalars()
     )
-    return SnapshotListOut(items=[_summary(s) for s in snapshots])
-
-
-@router.post("/monthly/generate", response_model=SnapshotDetailOut, status_code=201)
-def generate_current_month(db: Session = Depends(get_db)) -> SnapshotDetailOut:
-    """Generate (or refresh) the snapshot for the current month, as of today."""
-    today = datetime.now(timezone.utc).date()
-    snapshot = generate_monthly_snapshot(db, today)
-    if snapshot is None:
-        raise HTTPException(
-            status_code=400, detail="Sem transações para gerar o relatório."
-        )
-    return _detail(snapshot)
+    running = build_snapshot_data(db, today_sp())
+    if running is not None:
+        items.append(running)
+    return SnapshotListOut(items=[_summary(item) for item in items])
 
 
 @router.get("/monthly/{year_month}", response_model=SnapshotDetailOut)
 def get_monthly(year_month: str, db: Session = Depends(get_db)) -> SnapshotDetailOut:
     if not YEAR_MONTH_RE.match(year_month):
         raise HTTPException(status_code=422, detail="Use o formato AAAA-MM.")
-    snapshot = db.execute(
-        select(MonthlySnapshot).where(MonthlySnapshot.year_month == year_month)
-    ).scalar_one_or_none()
+    if year_month == _current_month():
+        snapshot = build_snapshot_data(db, today_sp())
+    else:
+        snapshot = db.execute(
+            select(MonthlySnapshot).where(MonthlySnapshot.year_month == year_month)
+        ).scalar_one_or_none()
     if snapshot is None:
         raise HTTPException(status_code=404, detail="Relatório não encontrado.")
     return _detail(snapshot)

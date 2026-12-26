@@ -1,5 +1,6 @@
 import type { BenchmarkComparison as Comparison } from '../api/client'
-import { formatPercent, formatSignedPercent } from '../lib/format'
+import { formatPercent, formatSignedPercent, minus } from '../lib/format'
+import Info from './Info'
 
 const coefFormatter = new Intl.NumberFormat('pt-BR', {
   minimumFractionDigits: 2,
@@ -36,12 +37,30 @@ export default function BenchmarkComparison({ comparisons, periodLabel }: Props)
           <thead>
             <tr className="border-b border-slate-800 text-left text-xs text-slate-500">
               <th className="py-2 pr-3 font-normal">Índice</th>
-              <th className="py-2 pr-3 text-right font-normal">Captura de alta</th>
-              <th className="py-2 pr-3 text-right font-normal">Captura de baixa</th>
-              <th className="py-2 pr-3 text-right font-normal">Batting average</th>
-              <th className="py-2 pr-3 text-right font-normal">Retorno ativo</th>
-              <th className="py-2 pr-3 text-right font-normal">Tracking error</th>
-              <th className="py-2 pr-3 text-right font-normal">Information ratio</th>
+              <th className="py-2 pr-3 text-right font-normal">
+                Captura de alta
+                <Info term="capturaAlta" />
+              </th>
+              <th className="py-2 pr-3 text-right font-normal">
+                Captura de baixa
+                <Info term="capturaBaixa" />
+              </th>
+              <th className="py-2 pr-3 text-right font-normal">
+                Meses acima
+                <Info term="mesesVencidos" />
+              </th>
+              <th className="py-2 pr-3 text-right font-normal">
+                Retorno ativo
+                <Info term="retornoAtivo" />
+              </th>
+              <th className="py-2 pr-3 text-right font-normal">
+                Tracking error
+                <Info term="trackingError" />
+              </th>
+              <th className="py-2 pr-3 text-right font-normal">
+                Information ratio
+                <Info term="informationRatio" />
+              </th>
             </tr>
           </thead>
           <tbody>
@@ -92,14 +111,14 @@ export default function BenchmarkComparison({ comparisons, periodLabel }: Props)
                       : 'text-green-400'
                   }`}
                 >
-                  {c.information_ratio != null ? coefFormatter.format(c.information_ratio) : '—'}
+                  {c.information_ratio != null ? minus(coefFormatter.format(c.information_ratio)) : '—'}
                 </td>
               </tr>
             ))}
           </tbody>
         </table>
       </div>
-      <p className="mt-2 text-[11px] text-slate-500">
+      <p className="mt-2 text-xs text-slate-500">
         Mensais porque é como a métrica é definida — e porque retorno diário tem
         autocorrelação e ruído de microestrutura que enviesam o número. Meses parciais
         nas bordas da janela não entram. Mínimo de 12 meses para reportar.

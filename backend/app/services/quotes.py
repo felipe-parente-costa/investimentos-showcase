@@ -1,6 +1,6 @@
-"""Quote service with a 5-minute cache over the `quotes` table.
+"""Quote service with a one-fetch-per-tick (5 min) cache over the `quotes` table.
 
-Source per market (fixed by CLAUDE.md / user choice):
+Source per market (fixed by design):
 - br: brapi.dev (token from APP_BRAPI_TOKEN)
 - us: yfinance
 - crypto: Binance REST, always quoted against BRL ({ticker}BRL pair)
@@ -19,7 +19,7 @@ Rules:
 - Every fallback to a stale (or absent) cache logs a warning with the
   ticker and the reason — a dead source must never look, from the logs
   alone, indistinguishable from a healthy one.
-- source='cotahist' quotes (Market.br stocks/FIIs) do not use the 5-minute
+- source='cotahist' quotes (Market.br stocks/FIIs) do not use the
   CACHE_WINDOW: they refresh once/day on a calendar session, not a rolling
   window, so freshness is "is this still the expected trading session"
   (see _is_fresh) rather than "was this fetched N minutes ago". US, crypto
@@ -41,7 +41,7 @@ from typing import Callable
 from zoneinfo import ZoneInfo
 
 import httpx
-from sqlalchemy import select
+from sqlalchemy import delete, func, select
 from sqlalchemy.orm import Session
 
 from app.core.config import settings
@@ -56,7 +56,14 @@ from app.services.tesouro import (
 
 logger = logging.getLogger(__name__)
 
-CACHE_WINDOW = timedelta(minutes=5)
+# One external call per ticker per scheduler tick (every 5 min). The window is
+# a minute shorter than the tick on purpose: a row is written some seconds
+# after its tick starts, so with a full 5-minute window the next tick found it
+# "still fresh", skipped it, and prices moved every 10 minutes instead of 5.
+CACHE_WINDOW = timedelta(minutes=4)
+# What a reader calls late: a whole tick was missed. Between two ticks a row
+# is always a few seconds past the window, and that is not a dead source.
+LATE_AFTER = timedelta(minutes=12)
 HTTP_TIMEOUT = 10.0
 # Tesouro prices change once per business day; the trading-day boundary is
 # São Paulo local time, not UTC.
@@ -106,7 +113,7 @@ def get_quote(
 
     now = datetime.now(timezone.utc)
     cached = _latest_cached(db, ticker)
-    if cached is not None and _is_fresh(cached, now):
+    if cached is not None and _is_fresh(cached, now, CACHE_WINDOW if live else LATE_AFTER):
         return _result(cached, stale=False)
 
     if not live:
@@ -274,7 +281,8 @@ def get_crypto_usd_quote(
     cache_ticker = f"{ticker}USDT"
     now = datetime.now(timezone.utc)
     cached = _latest_cached(db, cache_ticker)
-    if cached is not None and now - _as_utc(cached.fetched_at) < CACHE_WINDOW:
+    window = CACHE_WINDOW if live else LATE_AFTER
+    if cached is not None and now - _as_utc(cached.fetched_at) < window:
         return _result(cached, stale=False)
     if not live:
         return _result(cached, stale=True) if cached is not None else None
@@ -345,11 +353,28 @@ def get_usdbrl_market_rate(db: Session) -> QuoteResult | None:
     return _result(quote, stale=False)
 
 
+def _yahoo_session(source) -> date:
+    """The exchange day of the last trade, not today's date.
+
+    With the exchange closed (weekend, holiday, before the open) Yahoo keeps
+    serving the last close. Dated today, that price was compared with itself
+    as "previous close" and every US asset read 0% on a holiday."""
+    try:
+        # Comes with the same answer fast_info read: no second request.
+        metadata = source.history_metadata
+        traded_at = datetime.fromtimestamp(metadata["regularMarketTime"], timezone.utc)
+        return traded_at.astimezone(ZoneInfo(metadata["exchangeTimezoneName"])).date()
+    except Exception as exc:  # noqa: BLE001 - a missing date must not cost the price
+        logger.warning("yfinance gave no trade time (%s); dating the quote today", exc)
+        return datetime.now(timezone.utc).date()
+
+
 def fetch_yfinance(ticker: str) -> FetchedQuote:
     try:
         import yfinance  # heavy import, deferred until a us-market quote is needed
 
-        info = yfinance.Ticker(ticker).fast_info
+        source = yfinance.Ticker(ticker)
+        info = source.fast_info
         price = info["lastPrice"]
         currency = info["currency"]
     except Exception as exc:
@@ -359,7 +384,7 @@ def fetch_yfinance(ticker: str) -> FetchedQuote:
     return FetchedQuote(
         price=_as_decimal(price),
         currency=str(currency or "USD"),
-        quote_date=datetime.now(timezone.utc).date(),
+        quote_date=_yahoo_session(source),
         source="yfinance",
     )
 
@@ -408,11 +433,14 @@ def _latest_cached(db: Session, ticker: str) -> Quote | None:
     newer information, e.g. the spot feed has been dead for days. Ties
     between intraday rows keep the existing fetched_at order (cotahist 06:00
     vs brapi 15:00 precedence unchanged). The long series (TWR/correlation)
-    reads kind='close' through its own queries and is untouched here."""
+    reads kind='close' through its own queries and is untouched here.
+
+    The id breaks a tie in fetched_at, so this row and the one
+    prune_intraday_snapshots keeps are the same row by construction."""
     intraday = db.execute(
         select(Quote)
         .where(Quote.ticker == ticker, Quote.kind == "intraday")
-        .order_by(Quote.fetched_at.desc())
+        .order_by(Quote.fetched_at.desc(), Quote.id.desc())
         .limit(1)
     ).scalar_one_or_none()
     close = db.execute(
@@ -428,9 +456,40 @@ def _latest_cached(db: Session, ticker: str) -> Quote | None:
     return intraday
 
 
-def _is_fresh(cached: Quote, now: datetime) -> bool:
+def prune_intraday_snapshots(db: Session) -> tuple[int, int]:
+    """Delete every kind='intraday' row except the newest per ticker.
+
+    Intraday rows are spot snapshots, one per refresh (every 5 minutes for
+    US, crypto and Tesouro), and nothing reads them except _latest_cached,
+    which serves the newest per ticker. Every number with a date — the
+    patrimony curve, TWR, risk, reports, the asset page — reads kind='close'
+    only. So the snapshots behind the newest one are dead weight: they were
+    half of the database (114k rows) and grew by ~1,000 a day. The official
+    closes stay; the price on screen and its freshness do not change.
+
+    Returns (deleted, kept)."""
+    ranked = (
+        select(
+            Quote.id,
+            func.row_number()
+            .over(partition_by=Quote.ticker, order_by=(Quote.fetched_at.desc(), Quote.id.desc()))
+            .label("rank"),
+        )
+        .where(Quote.kind == "intraday")
+        .subquery()
+    )
+    stale = select(ranked.c.id).where(ranked.c.rank > 1)
+    deleted = db.execute(delete(Quote).where(Quote.id.in_(stale))).rowcount or 0
+    db.commit()
+    kept = db.execute(
+        select(func.count()).select_from(Quote).where(Quote.kind == "intraday")
+    ).scalar_one()
+    return deleted, kept
+
+
+def _is_fresh(cached: Quote, now: datetime, window: timedelta) -> bool:
     """source='cotahist' rows refresh once/day on a calendar session, not a
-    rolling window: the 5-minute CACHE_WINDOW would mark a same-day official
+    rolling window: a window of minutes would mark a same-day official
     close stale for all but the few minutes right after the daily job runs.
     Fresh here means "still the expected trading session" — it goes stale
     once a newer session should have replaced it (a new one was fetched, or
@@ -438,8 +497,8 @@ def _is_fresh(cached: Quote, now: datetime) -> bool:
     which is exactly when refresh_br_quotes_daily's own warning would also
     fire. The pregão calendar lives in São Paulo time: using the UTC date
     here flipped BR quotes to stale at 21:00 BRT (UTC midnight) instead of
-    at the local midnight. Every other source keeps the original
-    rolling-window check."""
+    at the local midnight. Every other source uses the rolling `window`:
+    CACHE_WINDOW for the scheduler, LATE_AFTER for a reader."""
     if cached.source == "cotahist":
         return cached.date >= expected_previous_session(_sp_date(now))
     if cached.source == "brapi":
@@ -451,7 +510,7 @@ def _is_fresh(cached: Quote, now: datetime) -> bool:
         # After SP midnight it goes stale until COTAHIST takes over, the
         # same overnight gap cotahist rows already have.
         return _sp_date(cached.fetched_at) == _sp_date(now)
-    return now - _as_utc(cached.fetched_at) < CACHE_WINDOW
+    return now - _as_utc(cached.fetched_at) < window
 
 
 def _result(quote: Quote, *, stale: bool) -> QuoteResult:

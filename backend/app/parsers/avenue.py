@@ -44,11 +44,11 @@ REFUND_RE = re.compile(rf"^Estorno de imposto sobre dividendo de {TICKER}$")
 FEE_RE = re.compile(rf"^Cobrança de taxa de corretagem de {TICKER}$")
 
 SKIP_DESCRIPTIONS = {
-    "câmbio de real para dólar": "currency exchange (cash), no position effect",
-    "câmbio de dólar para real": "currency exchange (cash), no position effect",
-    "transferência para conta corrente": "cash withdrawal, no position effect",
-    "rentabilidade de aluguel de ativo": "lending income without ticker, not attributable",
-    "estorno de imposto sobre dividendo de": "tax refund without ticker, not attributable",
+    "câmbio de real para dólar": "câmbio (dinheiro em conta), não muda a posição",
+    "câmbio de dólar para real": "câmbio (dinheiro em conta), não muda a posição",
+    "transferência para conta corrente": "retirada de dinheiro, não muda a posição",
+    "rentabilidade de aluguel de ativo": "aluguel de ativo sem o ticker, não dá para atribuir",
+    "estorno de imposto sobre dividendo de": "estorno de imposto sem o ticker, não dá para atribuir",
 }
 
 
@@ -142,7 +142,7 @@ def parse_avenue_csv(file: BinaryIO | bytes) -> ParseResult:
             continue
 
         skipped.append(
-            SkippedRow(row_number, description, "unmapped description")
+            SkippedRow(row_number, description, "descrição não reconhecida")
         )
 
     _attach_fees(transactions, fees, skipped)
@@ -175,7 +175,7 @@ def _attach_fees(
                 SkippedRow(
                     row_number,
                     f"Cobrança de taxa de corretagem de {ticker}",
-                    "brokerage fee without a matching same-day trade",
+                    "taxa de corretagem sem negócio no mesmo dia",
                 )
             )
             continue

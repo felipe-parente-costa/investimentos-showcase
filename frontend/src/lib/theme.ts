@@ -3,7 +3,7 @@ export type Theme = 'dark' | 'light'
 const STORAGE_KEY = 'lastro-theme'
 
 // Manual toggle only (no prefers-color-scheme auto-follow) — dark "Ledger"
-// is the default identity; light "Papel" is an opt-in the user remembers
+// is the default identity; light "Porto" is an opt-in the user remembers
 // choosing, not something that should flip under them via OS settings.
 export function getStoredTheme(): Theme {
   if (typeof window === 'undefined') return 'dark'

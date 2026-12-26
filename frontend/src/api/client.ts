@@ -1,4 +1,7 @@
 import { STATIC_DEMO, staticRequest } from './staticDemo'
+import type { Period } from '../lib/periods'
+import { noteQuotes } from '../lib/quoteFreshness'
+import { readCopy, WEB_COPY } from '../lib/webCopy'
 
 const BASE_URL = '/api'
 
@@ -101,6 +104,26 @@ export class ApiError extends Error {
   }
 }
 
+// A mensagem do servidor. Regras do Lastro chegam como texto pronto; a
+// validação automática chega como lista de campos, em inglês — antes ela
+// virava só "Erro 422", sem dizer qual campo.
+async function apiError(response: Response): Promise<ApiError> {
+  let message = `Erro ${response.status}`
+  try {
+    const { detail } = (await response.json()) as { detail?: unknown }
+    if (typeof detail === 'string') message = detail
+    else if (Array.isArray(detail)) {
+      const fields = detail
+        .map((item: { loc?: unknown[] }) => item.loc?.at(-1))
+        .filter((field) => field != null)
+      if (fields.length > 0) message = `Valor inválido em: ${fields.join(', ')}.`
+    }
+  } catch {
+    // keep generic message
+  }
+  return new ApiError(response.status, message)
+}
+
 // Identical GETs already in flight share one request: two components on
 // the same screen asking for the same thing (the Dashboard's cards and its
 // patrimony chart both read /portfolio/history?granularity=monthly) cost
@@ -112,6 +135,11 @@ function request<T>(
   path: string,
   options?: { method?: string; body?: unknown },
 ): Promise<T> {
+  if (WEB_COPY) {
+    return options === undefined
+      ? readCopy<T>(path)
+      : Promise.reject(new ApiError(405, 'A cópia da web é só de leitura.'))
+  }
   if (options !== undefined) return send<T>(path, options)
   const pending = inFlight.get(path)
   if (pending) return pending as Promise<T>
@@ -133,14 +161,7 @@ async function send<T>(
     body: options?.body !== undefined ? JSON.stringify(options.body) : undefined,
   })
   if (!response.ok) {
-    let detail = `Erro ${response.status}`
-    try {
-      const payload = await response.json()
-      if (typeof payload.detail === 'string') detail = payload.detail
-    } catch {
-      // keep generic message
-    }
-    throw new ApiError(response.status, detail)
+    throw await apiError(response)
   }
   if (response.status === 204) {
     return undefined as T
@@ -223,6 +244,7 @@ export interface Transaction {
   total_value: string
   notes: string | null
   created_at: string
+  is_adjustment: boolean
 }
 
 export interface TransactionInput {
@@ -248,6 +270,7 @@ export interface TransactionInput {
 export interface TransactionList {
   items: Transaction[]
   total: number
+  hidden_adjustments: number
 }
 
 export interface TransactionQuery {
@@ -260,6 +283,7 @@ export interface TransactionQuery {
   order?: 'asc' | 'desc'
   limit?: number
   offset?: number
+  adjustments?: boolean
 }
 
 export function getTransactions(params: TransactionQuery): Promise<TransactionList> {
@@ -271,6 +295,7 @@ export function getTransactions(params: TransactionQuery): Promise<TransactionLi
   if (params.date_to) search.set('date_to', params.date_to)
   if (params.sort) search.set('sort', params.sort)
   if (params.order) search.set('order', params.order)
+  if (params.adjustments === false) search.set('adjustments', 'false')
   search.set('limit', String(params.limit ?? 50))
   search.set('offset', String(params.offset ?? 0))
   return request<TransactionList>(`/transactions?${search}`)
@@ -359,20 +384,15 @@ export async function importFile(
     body: form,
   })
   if (!response.ok) {
-    let detail = `Erro ${response.status}`
-    try {
-      const payload = await response.json()
-      if (typeof payload.detail === 'string') detail = payload.detail
-    } catch {
-      // keep generic message
-    }
-    throw new ApiError(response.status, detail)
+    throw await apiError(response)
   }
   return response.json() as Promise<ImportResult>
 }
 
-export function getPortfolio(): Promise<PortfolioResponse> {
-  return request<PortfolioResponse>('/portfolio')
+export async function getPortfolio(): Promise<PortfolioResponse> {
+  const portfolio = await request<PortfolioResponse>('/portfolio')
+  noteQuotes(portfolio)
+  return portfolio
 }
 
 export interface FngEntry {
@@ -480,6 +500,8 @@ export interface HistoryPoint {
   date: string
   total_brl: string
   twr_index: string
+  // Dinheiro que entrou menos o que saiu, acumulado até o dia.
+  contributed_brl: string
 }
 
 export interface PortfolioHistoryResponse {
@@ -529,6 +551,12 @@ export interface ReturnWindow {
   // seria hoje e a TIR dessa carteira. Ausente quando o CDI não cobre.
   cdi_value_brl?: string | null
   cdi_irr_annual_pct?: number | null
+  // Os mesmos fluxos corrigidos pelo IPCA e a TIR acima da inflação. Depois
+  // de ipca_month, o último mês divulgado, a taxa dele se repete.
+  ipca_value_brl?: string | null
+  ipca_irr_annual_pct?: number | null
+  real_irr_annual_pct?: number | null
+  ipca_month?: string | null
   // Ganho sobre o capital em média investido (Dietz modificado).
   dietz_pct?: number | null
 }
@@ -541,6 +569,9 @@ export interface AssetPoint {
   average_price: string | null
   quantity: string
   value_brl: string
+  // Base 100 na compra, em reais, com proventos; ausentes fora da carteira.
+  return_index: string | null
+  benchmark_index: string | null
 }
 
 // A day the quantity held really changed through a priced buy or sell, on
@@ -585,10 +616,30 @@ export interface AssetDetail {
   weight_pct: string | null
   returns: ReturnWindow | null
   price_adjusted_by_source: boolean
+  benchmark: 'cdi' | 'ibov' | 'ifix' | 'sp500' | 'btc' | null
   points: AssetPoint[]
   trades: AssetTrade[]
   splits: AssetSplit[]
   transactions: Transaction[]
+}
+
+// Tudo o que já esteve na carteira, aberto primeiro. Valores na moeda do ativo.
+export interface ListedAsset {
+  ticker: string
+  asset_name: string | null
+  asset_class: AssetClass
+  market: Market
+  section: 'br' | 'us' | 'crypto' | 'rf' | null
+  currency: string
+  is_open: boolean
+  first_date: string
+  last_held: string | null
+  realized_pnl: string
+  income: string
+}
+
+export function getAssets(): Promise<ListedAsset[]> {
+  return request<ListedAsset[]>('/portfolio/assets')
 }
 
 export function getAsset(ticker: string): Promise<AssetDetail> {
@@ -667,6 +718,8 @@ export interface AllocationResponse {
   contribution_brl: string
   has_targets: boolean
   targets_updated_at: string | null
+  drift_pct: string | null
+  drift_tolerance_pct: string
   buckets: AllocationBucket[]
   warnings: string[]
 }
@@ -793,6 +846,37 @@ export function getIncomeCalendar(): Promise<IncomeCalendar> {
   return request<IncomeCalendar>('/portfolio/income-calendar')
 }
 
+// O ganho da janela separado em partes que somam exatamente o total.
+export interface AttributionParts {
+  gain_brl: string
+  price_brl: string
+  realized_brl: string
+  income_brl: string
+  fx_brl: string
+  costs_brl: string
+  unexplained_brl: string
+}
+
+export interface AttributionRow extends AttributionParts {
+  key: string
+  label: string | null
+  section: 'br' | 'us' | 'crypto' | 'rf'
+  is_open: boolean
+}
+
+export interface Attribution {
+  period: string
+  start: string
+  end: string
+  total: AttributionParts
+  sections: AttributionRow[]
+  assets: AttributionRow[]
+}
+
+export function getAttribution(period: string): Promise<Attribution | null> {
+  return request<Attribution | null>(`/portfolio/attribution?period=${encodeURIComponent(period)}`)
+}
+
 export function getReturnSummary(): Promise<{ windows: ReturnWindow[] }> {
   return request<{ windows: ReturnWindow[] }>('/portfolio/returns-summary')
 }
@@ -817,8 +901,6 @@ export function getPortfolioHistory(
   )
 }
 
-export type ReturnsPeriod = '1M' | '3M' | '6M' | 'YTD' | '1A' | 'MAX'
-
 export interface ReturnPoint {
   date: string
   return_pct: string | null
@@ -841,7 +923,7 @@ export interface ReturnsResponse {
 export function getReturns(params: {
   segments: string[]
   benchmarks: string[]
-  period: ReturnsPeriod
+  period: Period
   currency?: 'BRL' | 'USD'
 }): Promise<ReturnsResponse> {
   const search = new URLSearchParams({
@@ -853,7 +935,6 @@ export function getReturns(params: {
   return request<ReturnsResponse>(`/portfolio/returns?${search}`)
 }
 
-export type CorrelationPeriod = '3M' | '6M' | '1A' | 'MAX'
 export type CorrelationSegment = '' | 'br' | 'us' | 'crypto'
 
 export interface CorrelationResponse {
@@ -865,15 +946,13 @@ export interface CorrelationResponse {
 }
 
 export function getCorrelation(params: {
-  period: CorrelationPeriod
+  period: Period
   segment: CorrelationSegment
 }): Promise<CorrelationResponse> {
   const search = new URLSearchParams({ period: params.period })
   if (params.segment) search.set('segment', params.segment)
   return request<CorrelationResponse>(`/portfolio/correlation?${search}`)
 }
-
-export type CapmPeriod = '6M' | '1A' | '2A' | 'MAX'
 
 export interface CapmSegment {
   key: string
@@ -899,11 +978,10 @@ export interface CapmResponse {
   warnings: string[]
 }
 
-export function getCapm(period: CapmPeriod = '1A'): Promise<CapmResponse> {
+export function getCapm(period: Period = '1A'): Promise<CapmResponse> {
   return request<CapmResponse>(`/portfolio/capm?period=${period}`)
 }
 
-export type RiskPeriod = '3M' | '6M' | 'YTD' | '1A' | '2A' | 'MAX'
 export interface VarHorizon {
   days: number
   label: string
@@ -1067,7 +1145,7 @@ export interface RiskResponse {
 }
 
 export function getRisk(params: {
-  period: RiskPeriod
+  period: Period
   groupBy: RiskGroupBy
 }): Promise<RiskResponse> {
   const search = new URLSearchParams({ period: params.period, group_by: params.groupBy })
@@ -1126,6 +1204,8 @@ export interface AnnualReport {
   irr_pct: string | null
   cdi_pct: string | null
   ibov_pct: string | null
+  ipca_pct: string | null
+  real_twr_pct: string | null
   months: (string | null)[]
 }
 
@@ -1146,6 +1226,117 @@ export function getMonthlyReport(yearMonth: string): Promise<SnapshotDetail> {
   return request<SnapshotDetail>(`/reports/monthly/${yearMonth}`)
 }
 
-export function generateMonthlyReport(): Promise<SnapshotDetail> {
-  return request<SnapshotDetail>('/reports/monthly/generate', { method: 'POST' })
+// Planejamento (services/planning.py). Percentuais em fração (0–1).
+export interface ProjectionYear {
+  year: number
+  contributed_brl: string
+  p10_brl: string
+  p25_brl: string
+  p50_brl: string
+  p75_brl: string
+  p90_brl: string
+  cdi_brl: string
+}
+
+export interface Projection {
+  allocation: 'target' | 'current'
+  years: number
+  paths: number
+  initial_brl: string
+  monthly_contribution_brl: string
+  expected_return_annual_pct: number | null
+  volatility_annual_pct: number | null
+  cdi_annual_pct: number | null
+  sample_start: string | null
+  sample_end: string | null
+  sample_months: number
+  prob_above_cdi: number | null
+  prob_below_contributed: number | null
+  yearly: ProjectionYear[]
+  warnings: string[]
+}
+
+// O que ficar de fora usa o padrão do servidor.
+export interface ProjectionQuery {
+  years?: number
+  monthly?: string
+  allocation?: 'target' | 'current'
+  expected_return?: number
+  cdi_annual?: number
+}
+
+function query(params: object): string {
+  const search = new URLSearchParams()
+  for (const [key, value] of Object.entries(params)) {
+    if (value !== undefined) search.set(key, String(value))
+  }
+  const text = search.toString()
+  return text ? `?${text}` : ''
+}
+
+export function getProjection(params: ProjectionQuery): Promise<Projection> {
+  return request<Projection>(`/portfolio/projection${query(params)}`)
+}
+
+export interface DcaRow {
+  key: string
+  label: string
+  installments: number
+  windows: number
+  lump_sum_win_share: number
+  mean_advantage_pct: number
+  median_advantage_pct: number
+  p10_advantage_pct: number
+  p90_advantage_pct: number
+  first_start: string
+  last_start: string
+}
+
+export interface Dca {
+  month_days: number
+  rows: DcaRow[]
+  warnings: string[]
+}
+
+export function getDca(): Promise<Dca> {
+  return request<Dca>('/portfolio/dca')
+}
+
+export type PlanningClass = 'br_stocks' | 'fii' | 'rf' | 'us' | 'crypto'
+
+export interface FrontierPortfolio {
+  key: 'min_variance' | 'risk_parity' | 'max_sharpe' | 'current' | 'target'
+  label: string
+  volatility_annual_pct: number
+  expected_return_annual_pct: number
+  sharpe: number | null
+  weights: Partial<Record<PlanningClass, number>>
+  risk_contributions: Partial<Record<PlanningClass, number>>
+}
+
+export interface Frontier {
+  window_start: string | null
+  window_end: string | null
+  observations: number
+  shrinkage: number | null
+  max_weight: number
+  risk_free_annual_pct: number | null
+  classes: {
+    key: PlanningClass
+    label: string
+    historical_return_annual_pct: number
+    expected_return_annual_pct: number
+    volatility_annual_pct: number
+  }[]
+  frontier: { volatility_annual_pct: number; expected_return_annual_pct: number }[]
+  portfolios: FrontierPortfolio[]
+  warnings: string[]
+}
+
+export function getFrontier(
+  maxWeight: number,
+  returns: Partial<Record<PlanningClass, number>>,
+): Promise<Frontier> {
+  const own = Object.fromEntries(Object.entries(returns).map(([key, value]) => [`er_${key}`, value]))
+  return request<Frontier>(`/portfolio/frontier${query({ max_weight: maxWeight, ...own })}`)
 }

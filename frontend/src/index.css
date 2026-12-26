@@ -12,8 +12,8 @@
    Verde/vermelho de ganho/perda ficam intocados (semântica reservada). */
 @theme {
   /* Tipografia (F2): Inter para UI e dados (tabular-nums); Fraunces como
-     serifa de display em EXATAMENTE três papéis — wordmark, número-herói e
-     título de página (utilitário `font-display`). Serifa em mais lugares
+     serifa de display em EXATAMENTE dois papéis — wordmark e título de
+     página (utilitário `font-display`); dinheiro é sempre Inter. Serifa em mais lugares
      vira ruído; em menos, não cria assinatura. */
   --font-sans: 'Inter Variable', ui-sans-serif, system-ui, sans-serif;
   --font-display: 'Fraunces Variable', Georgia, serif;
@@ -24,7 +24,7 @@
   --color-slate-200: #ddd7ca;
   --color-slate-300: #c9c2b3;
   --color-slate-400: #a49c8e; /* tinta secundária */
-  --color-slate-500: #6e675c; /* tinta apagada */
+  --color-slate-500: #8a8275; /* tinta apagada: 4,6:1 no cartão */
   --color-slate-600: #5a5347;
   --color-slate-700: #453f36; /* bordas fortes / eixos */
   --color-slate-800: #322d27; /* bordas / pills / grid */
@@ -34,41 +34,44 @@
   /* Latão (marca) substitui o sky. Rampa monotônica: 300 claro → 900 escuro.
      Botões `bg-sky-600` usam texto ESCURO (text-slate-950): latão + branco
      não passa de 3:1; latão + tinta-escura dá ~6,8:1. */
+  --color-sky-200: #f3e3c3; /* texto da opção escolhida */
   --color-sky-300: #eacf9b;
   --color-sky-400: #dfb161; /* links */
   --color-sky-500: #d9a84e; /* latão-base: bordas ativas, hover de botão */
   --color-sky-600: #c39440; /* botão primário (com text-slate-950) */
+  --color-sky-700: #8a6a2e;
   --color-sky-900: #594612;
 
-  /* Ganho/perda (F4): mesmos papéis semânticos, recalibrados para o fundo
-     quente — menos fluorescência que green-400/red-400 default. Âmbar de
-     aviso fica no default do Tailwind. */
-  --color-green-400: #3fb968;
-  --color-red-400: #e5484d;
-  --color-emerald-300: #7fd2a0;
-  --color-emerald-400: #55c17e;
-  --color-emerald-500: #3fb968;
+  /* Ganho/perda (2026-12-25): os dois se separam também por luminosidade,
+     então quem não distingue verde de vermelho lê a diferença (ΔE 9,6 no
+     escuro e 9,0 no claro; eram 2,5 e 4,6). Âmbar de aviso fica no default. */
+  --color-green-400: #52d183;
+  --color-red-400: #eb5e63;
+  --color-emerald-300: #8fe0ae;
+  --color-emerald-400: #52d183;
+  --color-emerald-500: #52d183;
 
-  /* Paleta de dados (lib/colors.ts) como variáveis — não hex direto — para
-     que o mesmo arquivo de constantes reteme sozinho entre claro/escuro sem
-     tocar nenhum componente consumidor (gráficos, donuts, swatches). Valores
-     abaixo = tema escuro (default), validados contra #1b1917 (script
-     validate_palette.js do skill dataviz: banda de luminosidade, croma,
-     ΔE protan/deutan≥8 nos pares adjacentes, contraste≥3:1). */
-  --color-data-blue: #3987e5;
-  --color-data-pink: #d55181;
-  --color-data-gold: #c98500;
-  --color-data-teal: #199e70;
-  --color-data-orange: #d95926;
-  --color-data-violet: #9085e9;
+  /* Paleta de dados (lib/colors.ts) como variáveis, para o mesmo arquivo
+     servir aos dois temas. Uma cor por categoria no app inteiro (2026-12-25).
+     Escolhida por busca e validada com TODOS os pares, não só os vizinhos
+     (validate_palette.js --pairs all): pior par ΔE 8,6 para daltonismo e 16,0
+     para visão normal no escuro, 8,5 e 16,2 no claro. Também medidos: cada
+     categoria contra ganho/perda e contra o latão, e cada índice contra a
+     seção que referencia (≥ 14,5). Trocar um tom exige medir de novo. */
+  --color-data-blue: #2789f6;
+  --color-data-pink: #d02277;
+  --color-data-gold: #ab9518;
+  --color-data-teal: #2aa5a6;
+  --color-data-orange: #c45200;
+  --color-data-violet: #a067c6;
   --color-data-brass: #d9a84e;
   --color-data-gray: #6e675c;
-  --color-data-cdi: #5cc39c;
-  --color-data-ibov: #82b4ef;
-  --color-data-sp500: #ec8c5f;
-  --color-data-btc: #e58aab;
-  --color-data-ipca6: #e1bc73;
-  --color-data-dolar5: #8f7ee0;
+  --color-data-cdi: #84dbe1;
+  --color-data-ibov: #81aace;
+  --color-data-sp500: #fdb9a7;
+  --color-data-btc: #e687a3;
+  --color-data-ipca6: #d6d85f;
+  --color-data-dolar5: #cfabfd;
 
   /* Faixas de Sharpe do gráfico Risco × Retorno (escala de ESTADO, não
      categoria: ruim -> bom). Não sai dos mapas de colors.ts por acaso — é
@@ -96,25 +99,20 @@
   --color-sharpe-mid-ink: #f7f2e6;
   --color-sharpe-high-ink: #14120f;
 
-  /* Renda Fixa no gráfico Risco × Retorno: roxo em vez do verde-água que a
-     seção usa no resto do app. Motivo medido, não gosto: é o ÚNICO gráfico
-     onde a identidade de seção e as faixas de Sharpe aparecem juntas, e o
-     verde-água da RF (#199e70) fica a ΔE 9,8 do verde da faixa "1 ou mais"
-     — abaixo do corte de 15, ou seja, confundem-se para quem enxerga tudo.
-     Este roxo fica a ΔE 19,3 do azul (Brasil) e 18,2 do rosa (Cripto). Nas
-     outras telas a RF continua verde-água. */
-  --color-segment-rf: #9b3fd0;
+  /* Fundo das caixas de aviso e de erro: cor própria e opaca. Âmbar
+     translúcido sobre o azul do tema claro virava cáqui. */
+  --color-notice: #1c120c;
+  --color-alarm: #261110;
 
-  /* Par de contraste local do gráfico de Aportes×Rendimentos (aporte = cinza
-     quente slate-400; rendimento = teal apagado abaixo) — de propósito FORA
-     dos mapas centrais de colors.ts (não é identidade de seção/categoria). */
-  --color-contrib-yield: #3aa88d;
+  /* Escala Medo & Ganância (vermelho = medo … verde = ganância). */
+  --color-fng-1: #ef4444;
+  --color-fng-2: #f97316;
+  --color-fng-3: #a3e635;
+  --color-fng-4: #22c55e;
 
-  /* Tinta fixa para texto sobre latão (botões/pills bg-sky-600, chip ativa) —
-     NÃO faz parte da escala neutra porque seu papel (ficar escura sobre um
-     acento sempre médio-claro) não muda entre temas, ao contrário de
-     slate-950 (que É o fundo da página e inverte no claro). Ver
-     `text-inkbrass` nos botões primários. */
+  /* Tinta do texto SOBRE o acento (botões/pills bg-sky-600, chip ativa):
+     escura no latão, creme no azul-marinho do tema claro. Por isso é um
+     token próprio, e não slate-950 (que é o fundo da página). */
   --color-inkbrass: #1b140a;
 }
 
@@ -124,85 +122,95 @@
   color-scheme: dark;
 }
 
-/* Modo claro "Papel" (2026-07-21) — mesma família quente, luminosidade
-   invertida. Escolhido como um ponto próprio (não um espelhamento
-   automático do escuro): cada papel de texto/borda revalida seu contraste
-   contra a nova superfície #f1ebdd/#faf7f0 (ver sessão de implementação —
-   contrastes por papel ficaram alinhados aos do tema escuro, ex. tinta
-   secundária ~6,5:1 dark vs ~6,9 mesmo alvo aqui). Paleta de dados
-   revalidada pelo validate_palette.js contra #faf7f0: dourado e violeta
-   escurecidos (ΔE/contraste dos demais já passavam sem ajuste) — mesma
-   ORDEM do DONUT_PALETTE preservada (não reordenar). */
+/* Modo claro "Porto" (2026-12-25, pedido do usuário; substitui o "Papel"
+   bege): página em azul-névoa, cartões em creme, tinta e botões em
+   azul-marinho. O latão fica só na linha da carteira — sobre fundo claro ele
+   não sustenta link nem botão. Contrastes medidos nas duas superfícies
+   (página / cartão): tinta 13,2/15,1 · secundária 6,3/7,2 · apagada 4,7/5,3 ·
+   link 6,4/7,3 · verde 4,9/5,6 · vermelho 5,5/6,3 · creme no botão 7,8.
+   Paleta de dados: ver o bloco no @theme. */
 :root[data-theme='light'] {
   color-scheme: light;
-  --color-slate-50: #f7f2e6;
-  --color-slate-100: #231b12; /* tinta primária (mais escura no claro) */
-  --color-slate-200: #3a2f1e;
-  --color-slate-300: #4c3f2a;
-  --color-slate-400: #5f5138; /* tinta secundária */
-  --color-slate-500: #8a7a5c; /* tinta apagada */
-  --color-slate-600: #a89876;
-  --color-slate-700: #c2b393; /* bordas fortes / eixos */
-  --color-slate-800: #ded2b8; /* bordas / pills / grid */
-  --color-slate-900: #faf7f0; /* superfície (cards) */
-  --color-slate-950: #f1ebdd; /* fundo (papel) */
+  --color-slate-50: #0c1a2d;
+  --color-slate-100: #14233a; /* tinta primária */
+  --color-slate-200: #1f2f46;
+  --color-slate-300: #2b3d55;
+  --color-slate-400: #3b4d65; /* tinta secundária */
+  --color-slate-500: #4b5d74; /* tinta apagada */
+  --color-slate-600: #73879e;
+  --color-slate-700: #a3b5c8; /* bordas fortes / eixos / opção ativa */
+  --color-slate-800: #c3cfda; /* bordas / pills / grid */
+  --color-slate-900: #f5eddd; /* superfície creme (cartões) */
+  --color-slate-950: #cbd8e5; /* fundo azul suave */
 
-  --color-sky-300: #7a5410;
-  --color-sky-400: #8f6110; /* links */
-  --color-sky-500: #c9973c; /* hover de botão (mais claro que o 600) */
-  --color-sky-600: #a8752a; /* botão primário (com text-inkbrass) */
-  --color-sky-900: #5c4210;
+  --color-sky-200: #14233a; /* link sob o cursor */
+  --color-sky-300: #1c4d84; /* links */
+  --color-sky-400: #1c4d84;
+  --color-sky-500: #2f66a8; /* bordas ativas, hover de botão */
+  --color-sky-600: #24508a; /* botão primário */
+  --color-sky-700: #7fa3cc;
+  --color-sky-900: #9dbbdb;
+  --color-inkbrass: #f9f3e7; /* aqui o acento é escuro: texto creme */
 
-  --color-green-400: #0f7a3d;
-  --color-red-400: #b02128;
-  --color-emerald-300: #166b3f;
-  --color-emerald-400: #0f7a3d;
-  --color-emerald-500: #1f9350;
+  --color-green-400: #0d6b2c;
+  --color-green-500: #12814a;
+  --color-red-400: #8b031f;
+  --color-emerald-300: #0f5f35;
+  --color-emerald-400: #0d6b2c;
+  --color-emerald-500: #0d6b2c;
 
-  --color-data-gold: #a86f00;
-  --color-data-violet: #7a6bd9;
+  /* Caixas de erro: sem estes tons o texto rosa-claro e o fundo quase-preto
+     do tema escuro vazavam para o claro. */
+  --color-red-300: #96161f;
+  --color-red-500: #c53640;
+  --color-red-900: #dd9a96;
+  --color-red-950: #eda9a4;
+  --color-alarm: #f7d5cc;
+
+  --color-data-blue: #2960c6;
+  --color-data-pink: #d75281;
+  --color-data-teal: #1191a1;
+  --color-data-orange: #a93b05;
+  --color-data-gold: #8f8604;
+  --color-data-violet: #986ee3;
   --color-data-brass: #a8752a;
-  --color-data-gray: #5f5138;
-  --color-data-cdi: #7fae9a;
-  --color-data-ibov: #8fa8c9;
-  --color-data-sp500: #c99a7f;
-  --color-data-btc: #c98fa0;
-  --color-data-ipca6: #d4aa58;
-  --color-data-dolar5: #9990c4;
+  --color-data-gray: #6d7f94;
+  /* Índices: no claro são a versão ESCURA do matiz da seção (no escuro, a
+     clara) — a pálida sumia contra o creme. */
+  --color-data-cdi: #085c60;
+  --color-data-ibov: #1d3985;
+  --color-data-sp500: #682b06;
+  --color-data-btc: #98357f;
+  --color-data-ipca6: #635a00;
+  --color-data-dolar5: #6a35c0;
 
-  /* Faixas de Sharpe no claro: mesma estrutura, tons próprios validados
-     contra #faf7f0 (não é o espelho do escuro). A luminosidade inverte de
-     direção dentro de cada forma — no claro "melhor" é mais ESCURO, que é o
-     que ganha presença contra a página. */
+  /* Faixas de Sharpe validadas contra #f5eddd; "melhor" é mais ESCURO aqui.
+     A forma do marcador continua carregando o sinal; o par laranja×oliva
+     segue fraco para daltonismo (ΔE 4,4; era 2,2) — o número está no tooltip. */
   --color-sharpe-neg: #a8022b;
-  --color-sharpe-low: #d97400;
-  --color-sharpe-mid: #999300;
-  --color-sharpe-high: #006600;
-  /* 6,94 / 5,74 / 5,81 / 6,48:1 — a faixa do meio inverte de tinta em
-     relação ao escuro, por isso os tokens são por tema. */
-  --color-sharpe-neg-ink: #f7f2e6;
+  --color-sharpe-low: #de7600;
+  --color-sharpe-mid: #7c7c1c;
+  --color-sharpe-high: #00642f;
+  --color-sharpe-neg-ink: #fdfaf3;
   --color-sharpe-low-ink: #14120f;
-  --color-sharpe-mid-ink: #14120f;
-  --color-sharpe-high-ink: #f7f2e6;
+  --color-sharpe-mid-ink: #ffffff;
+  --color-sharpe-high-ink: #fdfaf3;
 
-  --color-segment-rf: #6b1ba5;
+  --color-fng-1: #c22f2f;
+  --color-fng-2: #b8530a;
+  --color-fng-3: #5a7508;
+  --color-fng-4: #0f7440;
 
-  --color-contrib-yield: #177a63;
-
-  /* Âmbar de aviso: no escuro fica no DEFAULT do Tailwind (nunca precisou de
-     ajuste — o âmbar quase-preto de fundo e o âmbar claro de texto já
-     funcionam contra a página quase-preta). No claro a mesma polaridade
-     quebra (fundo quase-preto vira mancha suja sobre papel; texto claro
-     desaparece) — redefinida aqui com a MESMA lógica de inversão do slate:
-     900/950 (papel dos fundos em baixa opacidade) ficam claros, 200-500
-     (papel do texto) ficam escuros. */
-  --color-amber-200: #5f3d03;
-  --color-amber-300: #744c05;
-  --color-amber-400: #855807;
+  /* Âmbar de aviso com a polaridade invertida: 900/950 (fundos e bordas em
+     baixa opacidade) claros, 200–500 (texto) escuros. */
+  --color-amber-200: #573703;
+  --color-amber-300: #6a4404;
+  --color-amber-400: #7a4f05;
   --color-amber-500: #96650a;
   --color-amber-700: #b8842c;
-  --color-amber-900: #f2ddb0;
-  --color-amber-950: #f7ecd6;
+  --color-amber-900: #d9a441;
+  --color-amber-950: #f2c25a;
+  --color-notice: #f8e8c2;
 }
 
 /* Typography scale (Fase 1 do redesign): 4 níveis reutilizáveis de tipografia,
@@ -210,9 +218,9 @@
    Apenas tamanho/peso — sem cor; combinar com utilitários de cor conforme o uso. */
 @layer components {
   .text-hero {
-    @apply font-display text-4xl font-semibold tracking-tight tabular-nums sm:text-5xl;
-  } /* ~48px (36px no celular, onde 48 vaza do card) — número herói
-       (patrimônio total), na serifa de display */
+    @apply text-3xl font-semibold tracking-tight tabular-nums sm:text-4xl;
+  } /* as três respostas da Visão geral, lado a lado: 36px cabem num
+       cartão de um terço mesmo com o patrimônio na casa do milhão */
   .text-section {
     @apply text-lg font-semibold;
   } /* ~18px — título de seção/card */

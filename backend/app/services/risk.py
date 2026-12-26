@@ -34,7 +34,7 @@ lens instead (concentration by indexer/instituição, see `fixed_income_risk`).
 Tesouro Direto *is* mark-to-market (PU history) and participates normally.
 
 Every ratio/ percentage in this module is a plain Python float (statistics,
-not money); only R$ amounts stay Decimal, per CLAUDE.md.
+not money); only R$ amounts stay Decimal.
 """
 
 import math
@@ -52,8 +52,14 @@ from app.services.assets import get_asset_meta
 from app.services.benchmarks import benchmark_index_series
 from app.services.capm import _cdi_daily_returns, _index_daily_returns, build_capm
 from app.services.fx import FxResult, get_usd_brl
-from app.services.history import MarketData, compute_value_and_twr, load_market_data
+from app.services.history import (
+    MarketData,
+    compute_value_and_twr,
+    load_market_data,
+    today_sp,
+)
 from app.services.indexer import resolve_indexer
+from app.services.periods import full_months, normalize_period, period_label, window_start
 from app.services.portfolio import compute_positions
 from app.services.quotes import get_quote
 from app.services.segments import SEGMENT_KEYS, SEGMENT_LABELS, segment_of
@@ -65,11 +71,10 @@ CENTS = Decimal("0.01")
 # One grid for the whole module: every series here comes off the engine,
 # which carries a point for *every* calendar day — 366 observations in a
 # 1-year window, not 252 — so the annualisation factor is 365 and no
-# statistic drops a day. Weekends are not padding: with 13% of the book in
-# crypto they carry real moves, and over the last year the 115 days outside
-# the CDI calendar compounded to +0,808%. A statistic restricted to
-# business days reproduces +5,625% of the book's actual +6,479% for the
-# window; the full grid reproduces it exactly. Where a business-day input
+# statistic drops a day. Weekends are not padding: with part of the book in
+# crypto they carry real moves, and the days outside the CDI calendar
+# compound to a return of their own. A statistic restricted to business
+# days misses it; the full grid reproduces the window exactly. Where a business-day input
 # is involved (the CDI), it contributes zero on the days it does not
 # exist, which is what it in fact pays.
 CALENDAR_DAYS = 365
@@ -81,26 +86,14 @@ CALENDAR_DAYS = 365
 # these are understood to be trading days"; Basel usa 10 dias de negociação).
 # Não é incoerência com a grade acima — são perguntas diferentes: volatilidade
 # e Sharpe medem o CAMINHO do retorno (e descartar fim de semana perderia
-# +0,808%/ano de retorno real), enquanto o VaR é um quantil, não acumula nada.
+# retorno real de cripto), enquanto o VaR é um quantil, não acumula nada.
 # Incluir os fins de semana empurra o corte de 5% para o meio da distribuição
-# (VaR 95% lia -0,95% em vez de -1,04%) e finge uma cauda gorda que é só o
-# acúmulo de zeros de sábado: a curtose caía de +1,35 para +0,25 ao usar só
-# dias úteis. Dia útil aqui é seg-sex — B3 e NYSE negociam nos mesmos dias da
+# (o VaR 95% sai menor do que é) e finge uma cauda gorda que é só o
+# acúmulo de zeros de sábado: a curtose cai ao usar só dias úteis. Dia útil aqui é seg-sex — B3 e NYSE negociam nos mesmos dias da
 # semana, e feriado de um é dia útil do outro.
 TRADING_DAYS = 252
 MIN_OBS = 20  # minimum daily observations to report a statistic (matches capm.py)
 MIN_BASKET_OVERLAP = 10  # minimum shared dates to correlate/covary two baskets
-
-PERIODS = ("3M", "6M", "YTD", "1A", "2A", "MAX")
-PERIOD_DAYS = {"3M": 91, "6M": 182, "1A": 365, "2A": 730}
-PERIOD_LABEL = {
-    "3M": "3 meses",
-    "6M": "6 meses",
-    "YTD": "no ano",
-    "1A": "1 ano",
-    "2A": "2 anos",
-    "MAX": "máximo",
-}
 
 # Horizontes do VaR/CVaR. O horizonte é OUTRA coisa que a janela de
 # estimação (o seletor de período): a janela diz quanto histórico alimenta a
@@ -112,12 +105,14 @@ PERIOD_LABEL = {
 # de Basel.
 VAR_HORIZONS = ((1, "1 dia"), (5, "1 semana"), (21, "1 mês"))
 
-# capm.py's own PERIODS has no "3M" or "YTD" (see app/services/capm.py);
-# stress scenarios need a CAPM-compatible window to fetch betas from.
-_CAPM_PERIOD_FALLBACK = {"3M": "6M", "YTD": "6M"}
+# A beta needs more days than a short window has: below six months the
+# stress scenarios read it from the six-month window, and say so.
+MIN_BETA_WINDOW = "6M"
 
 GROUP_LEVELS = ("sector", "subsector")
 NO_CLASS_LABEL = "Sem classificação"
+# The profile sources give a basket no sector: that is an answer, not a gap.
+ETF_LABEL = "ETFs"
 NO_SUBSECTOR_SUFFIX = " (sem sub-setor)"
 SUBSECTOR_ELIGIBLE = (AssetClass.stock, AssetClass.etf)
 
@@ -557,14 +552,6 @@ def _valued_positions(
     return out, warnings
 
 
-def _window_start(period: str, end: date) -> date:
-    if period == "MAX":
-        return date(2000, 1, 1)
-    if period == "YTD":
-        return date(end.year, 1, 1)
-    return end - timedelta(days=PERIOD_DAYS[period])
-
-
 def _trading_only(returns: dict[date, float]) -> dict[date, float]:
     """Weekdays only — the grid a one-day VaR is defined on."""
     return {d: v for d, v in returns.items() if d.weekday() < 5}
@@ -629,7 +616,8 @@ def _weighted_basket(
 
 
 def _group_key(position: ValuedPosition, level: str) -> str:
-    sector = position.sector or NO_CLASS_LABEL
+    unclassified = ETF_LABEL if position.asset_class is AssetClass.etf else NO_CLASS_LABEL
+    sector = position.sector or unclassified
     if level == "sector":
         return sector
     if position.asset_class in SUBSECTOR_ELIGIBLE and position.industry:
@@ -753,7 +741,7 @@ def _build_risk_return(
     # to be compounded over the same calendar grid as every point around it:
     # the CDI only has a rate on business days, so averaging those ~251 rates
     # and compounding them 365 times would invent yield the anchor never paid
-    # (21,97% a year instead of 14,59% on the real book). Zero on the days it
+    # (about half as much again). Zero on the days it
     # does not accrue, which is what it in fact pays.
     grid = sorted(portfolio_returns)
     reference_start = grid[0] if grid else start
@@ -856,9 +844,9 @@ def _build_risk_return(
 
 
 def build_risk(db: Session, period: str = "1A", group_by: str = "sector") -> RiskResult:
-    period = period.upper() if period.upper() in PERIODS else "1A"
+    period = normalize_period(period, "1A")
     group_by = group_by if group_by in GROUP_LEVELS else "sector"
-    result = RiskResult(period=period, period_label=PERIOD_LABEL[period], group_by=group_by)
+    result = RiskResult(period=period, period_label=period_label(period), group_by=group_by)
 
     transactions = db.execute(select(Transaction)).scalars().all()
     if not transactions:
@@ -886,7 +874,7 @@ def build_risk(db: Session, period: str = "1A", group_by: str = "sector") -> Ris
     portfolio_totals, portfolio_twr = compute_value_and_twr(transactions, market_data)
     full_returns = _twr_returns(portfolio_totals, portfolio_twr, days)
     end = days[-1]
-    start = _window_start(period, end)
+    start = window_start(period, end)
     window_returns = _restrict(full_returns, start)
     window_dates = [d for d in days if d >= start]
     window_index = [
@@ -932,21 +920,6 @@ def build_risk(db: Session, period: str = "1A", group_by: str = "sector") -> Ris
     result.overall.diversification_ratio = _fill_risk_contribution(groups, group_returns)
     result.group_correlation = _group_correlation(groups, group_returns)
 
-    # The S&P is quoted in USD; every other point on the risk-return chart
-    # is a BRL return, and mixing the two on one axis would credit the index
-    # with a currency move the holder never had. Converted at the same PTAX
-    # series the engine values USD positions with.
-    sp500_brl: dict[date, float] = {}
-    sp500_brl_full: dict[date, float] = {}
-    sp500_index = bm_index.get("sp500")
-    if sp500_index is not None and market_data.fx is not None:
-        converted = [
-            (level * rate) if (level is not None and rate is not None) else None
-            for level, rate in zip(sp500_index, market_data.fx)
-        ]
-        sp500_brl_full = _index_daily_returns(converted, days)
-        sp500_brl = _restrict(sp500_brl_full, start)
-
     result.risk_return = _build_risk_return(
         positions,
         asset_returns,
@@ -955,21 +928,20 @@ def build_risk(db: Session, period: str = "1A", group_by: str = "sector") -> Ris
         groups,
         window_returns,
         cdi_returns,
-        {"ibov": ibov_returns, "sp500": sp500_brl},
+        # benchmark_index_series already delivers the S&P in BRL (closes times
+        # the PTAX of the day), the currency of every other point here.
+        {"ibov": ibov_returns, "sp500": sp500_returns},
         start,
         total_value,
     )
 
     result.var_horizons = _var_horizons(result.overall, total_value)
     # Séries cheias, recortadas por MÊS COMPLETO (não pela janela em dias):
-    # ver PERIOD_MONTHS. YTD são os meses completos do ano corrente.
-    if period == "YTD":
-        months_wanted = max(0, end.month - 1)
-    else:
-        months_wanted = PERIOD_MONTHS.get(period)
+    # ver periods.full_months.
+    months_wanted = full_months(period, end)
     for key, label, series in (
         ("ibov", "IBOV", bm_returns.get("ibov", {})),
-        ("sp500", "S&P 500 (em BRL)", sp500_brl_full),
+        ("sp500", "S&P 500 (em BRL)", bm_returns.get("sp500", {})),
     ):
         comparison = _benchmark_comparison(
             key, label, full_returns, series, months_wanted
@@ -1047,12 +1019,11 @@ def _fill_overall_stats(
 MIN_MONTHS = 12  # menos que isso não sustenta captura/batting (Morningstar usa 12)
 MONTHS_PER_YEAR = 12
 
-# Quantos meses COMPLETOS cada janela vale. A métrica é mensal e alinhada a
-# fim de mês, não a uma janela de N dias: "captura de 1 ano" são os 12 meses
-# completos anteriores, como Morningstar reporta. Contar 365 dias corridos
-# deixaria 11 meses completos (a janela começa no meio de um mês e termina no
-# meio de outro) e o número simplesmente não sairia.
-PERIOD_MONTHS = {"3M": 3, "6M": 6, "1A": 12, "2A": 24}
+# A métrica é mensal e alinhada a fim de mês, não a uma janela de N dias:
+# "captura de 1 ano" são os 12 meses completos anteriores, como Morningstar
+# reporta (periods.full_months). Contar 365 dias corridos deixaria 11 meses
+# completos (a janela começa no meio de um mês e termina no meio de outro) e
+# o número simplesmente não sairia.
 
 
 def _monthly_returns(daily: dict[date, float]) -> dict[tuple[int, int], float]:
@@ -1190,10 +1161,9 @@ def _fill_beta_and_tracking_error(
     # Excess return over the *whole* portfolio series, not only the days the
     # CDI has a rate for. Restricting to CDI-paired dates silently deletes
     # every weekend and holiday from the measurement, and those days are not
-    # empty: crypto trades all seven, and over the last year the 115 days
-    # outside the CDI calendar compounded to +0,808% — real return the ratio
-    # never saw. Compounding the paired subset reproduces +5,625% against the
-    # book's actual +6,479%; the full calendar grid reproduces it exactly.
+    # empty: crypto trades all seven, and the days outside the CDI
+    # calendar compound to real return the ratio would never see. Only the
+    # full calendar grid reproduces the window's return exactly.
     # The risk-free is zero on those days because that is the fact — the CDI
     # accrues on business days only.
     common = sorted(portfolio_returns)
@@ -1430,16 +1400,14 @@ def _group_correlation(
 def _stress_scenarios(
     db: Session, positions: list[ValuedPosition], period: str, total_value: Decimal
 ) -> list[StressScenario]:
-    # capm.py has no "3M" window (beta needs more daily observations than
-    # that to mean anything — see its own MIN_OBS gate); the closest capm.py
-    # period is used instead so a "3M" risk view never silently mixes in a
-    # 1A-fitted beta unlabeled.
-    capm_period = _CAPM_PERIOD_FALLBACK.get(period, period)
+    today = today_sp()
+    too_short = window_start(period, today) > window_start(MIN_BETA_WINDOW, today)
+    capm_period = MIN_BETA_WINDOW if too_short else period
     capm_result = build_capm(db, capm_period)
     betas = {m.key: m.beta for m in capm_result.segments}
     window_note = (
         f"beta ajustado numa janela de {capm_result.period_label} (mínima do CAPM); "
-        f"a janela de risco selecionada aqui é mais curta ({PERIOD_LABEL[period]})"
+        f"a janela de risco selecionada aqui é mais curta ({period_label(period)})"
         if capm_period != period
         else None
     )

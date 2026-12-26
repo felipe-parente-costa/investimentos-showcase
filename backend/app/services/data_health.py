@@ -33,8 +33,8 @@ _CLAMPED_TRANSFER = re.compile(
 _CLAMPED_CUSTODY = re.compile(
     r"^(\d{4}-\d{2}-\d{2}) (.+?): custody transfer of (\S+) exceeds (\S+) held in (\S+); clamped"
 )
-_UNPRICED = re.compile(r"^(.+?): (no quote available; position valued at cost|título do Tesouro sem preço na fonte; valorado a custo)$")
-_NO_FX = re.compile(r"^(.+?): (USD/BRL rate unavailable|no FX source for \S+); excluded from BRL total$")
+_UNPRICED = re.compile(r"^(.+?): (sem cotação em nenhuma fonte; valorado a custo|título do Tesouro sem preço na fonte; valorado a custo)$")
+_NO_FX = re.compile(r"^(.+?): (sem câmbio USD/BRL|sem fonte de câmbio para \S+); fora do total em R\$$")
 
 GROUPS = {
     "ledger": (WARNING, "Extrato desatualizado", "Importe o extrato da corretora para as quantidades refletirem a conta."),
@@ -105,6 +105,12 @@ def classify(warning: str) -> tuple[str, str]:
     if m := _NO_FX.match(warning):
         return "no_fx", m.group(1)
     return "other", warning
+
+
+def readable(warning: str) -> str:
+    """An engine warning as a sentence for a screen that lists them raw."""
+    group, text = classify(warning)
+    return text if group == "historical" else warning
 
 
 def build_data_health(

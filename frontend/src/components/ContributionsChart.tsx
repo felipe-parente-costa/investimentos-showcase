@@ -3,14 +3,15 @@ import {
   Bar,
   BarChart,
   CartesianGrid,
-  Legend,
   ResponsiveContainer,
   Tooltip,
   XAxis,
   YAxis,
 } from 'recharts'
 import { getContributions, type ContributionMonth } from '../api/client'
-import { formatMoney } from '../lib/format'
+import { formatMoney, moneyTick, minus } from '../lib/format'
+import { now } from '../lib/webCopy'
+import { periodStart, type Period } from '../lib/periods'
 import { SkeletonChart } from './Skeleton'
 
 const monthFormatter = new Intl.DateTimeFormat('pt-BR', {
@@ -29,26 +30,25 @@ function monthLabel(value: string): string {
   return monthFormatter.format(new Date(`${value}-15T12:00:00`))
 }
 
-type SeriesKey = 'aportes' | 'rendimentos'
+const MAX_MONTHS = 120 // o teto da rota
 
-export default function ContributionsChart() {
+// Bastam os meses da janela; "desde o início" pede a história toda.
+function monthsFor(period: Period): number {
+  const start = periodStart(period)
+  if (start === null) return MAX_MONTHS
+  const today = now()
+  const span =
+    (today.getFullYear() - start.getFullYear()) * 12 + today.getMonth() - start.getMonth()
+  return Math.min(Math.max(span + 1, 1), MAX_MONTHS)
+}
+
+export default function ContributionsChart({ period }: { period: Period }) {
   const [months, setMonths] = useState<ContributionMonth[] | null>(null)
   const [error, setError] = useState(false)
-  // Clicking a legend item toggles its series. A hidden Bar (hide) is
-  // excluded from the Y-axis domain, so the scale re-fits what remains.
-  const [hidden, setHidden] = useState<Record<SeriesKey, boolean>>({
-    aportes: false,
-    rendimentos: false,
-  })
-
-  function toggleSeries(key: unknown) {
-    if (key !== 'aportes' && key !== 'rendimentos') return
-    setHidden((current) => ({ ...current, [key]: !current[key] }))
-  }
 
   useEffect(() => {
     let cancelled = false
-    getContributions(24)
+    getContributions(monthsFor(period))
       .then((data) => {
         if (!cancelled) {
           setMonths(data.months)
@@ -61,21 +61,17 @@ export default function ContributionsChart() {
     return () => {
       cancelled = true
     }
-  }, [])
+  }, [period])
 
   const data = (months ?? []).map((m) => ({
     month: m.month,
     aportes: Number(m.aportes),
-    rendimentos: Number(m.rendimentos),
   }))
 
   return (
     <div className="rounded-xl border border-slate-800 bg-slate-900 p-6">
       <p className="mb-4 text-section">
-        Aportes mensais vs. rendimentos{' '}
-        <span className="text-caption font-normal text-slate-500">
-          (últimos 24 meses)
-        </span>
+        Aportes por mês
       </p>
       <div className="h-64">
         {error && (
@@ -95,7 +91,7 @@ export default function ContributionsChart() {
                 minTickGap={24}
               />
               <YAxis
-                tickFormatter={(value: number) => compactBRL.format(value)}
+                tickFormatter={moneyTick((value) => minus(compactBRL.format(value)))}
                 tick={{ fill: 'var(--color-slate-500)', fontSize: 12 }}
                 axisLine={false}
                 tickLine={false}
@@ -112,50 +108,24 @@ export default function ContributionsChart() {
                   color: 'var(--color-slate-200)',
                 }}
               />
-              <Legend
-                onClick={(item) => toggleSeries(item.dataKey)}
-                wrapperStyle={{ cursor: 'pointer' }}
-                formatter={(value: string, entry) => {
-                  const key = (entry as { dataKey?: unknown }).dataKey
-                  const off = key === 'aportes' || key === 'rendimentos'
-                    ? hidden[key]
-                    : false
-                  return (
-                    <span
-                      title="Clique para exibir/ocultar a série"
-                      className={`text-xs ${
-                        off ? 'text-slate-600 line-through' : 'text-slate-300'
-                      }`}
-                    >
-                      {value}
-                    </span>
-                  )
-                }}
-              />
-              {/* Par de contraste LOCAL (aporte vs rendimento), não identidade
-                  de seção nem categoria — usa dois neutros (cinza quente + teal
-                  apagado) que não pertencem a nenhum mapa central, evitando
-                  carregar significado de seção/categoria. */}
               <Bar
                 dataKey="aportes"
                 name="Aportes"
-                stackId="mes"
                 fill="var(--color-slate-400)"
-                hide={hidden.aportes}
-                radius={hidden.rendimentos ? [3, 3, 0, 0] : undefined}
-              />
-              <Bar
-                dataKey="rendimentos"
-                name="Rendimentos"
-                stackId="mes"
-                fill="var(--color-contrib-yield)"
-                hide={hidden.rendimentos}
                 radius={[3, 3, 0, 0]}
+                maxBarSize={28}
               />
             </BarChart>
           </ResponsiveContainer>
         )}
       </div>
+      <p className="mt-2 text-caption text-slate-500">
+        O que caiu na conta, mês a mês, está em{' '}
+        <a href="#/proventos" className="text-sky-400 hover:underline">
+          Proventos
+        </a>
+        .
+      </p>
     </div>
   )
 }

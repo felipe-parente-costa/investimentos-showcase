@@ -1,1 +1,1 @@
-{"period": "6M", "segment": "crypto", "tickers": ["ADA", "SOL"], "matrix": [[1.0, 0.7490023695803453], [0.7490023695803453, 1.0]], "warnings": ["DOT: cotações insuficientes no período para correlação"]}
+{"period":"6M","segment":"crypto","tickers":["ADA","SOL","XRP"],"matrix":[[1.0,0.7648020821230265,0.8185834362689381],[0.7648020821230265,1.0,0.8050312346384293],[0.8185834362689381,0.8050312346384293,1.0]],"warnings":[]}

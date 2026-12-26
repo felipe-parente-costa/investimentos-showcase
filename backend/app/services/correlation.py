@@ -20,11 +20,10 @@ from sqlalchemy.orm import Session
 from app.models.enums import AssetClass, Market
 from app.models.transaction import Transaction
 from app.services.history import _cached_closes, today_sp
+from app.services.periods import normalize_period, window_start
 from app.services.portfolio import compute_positions
 
 MIN_OVERLAP = 5  # minimum shared daily returns to report a coefficient
-PERIOD_DAYS = {"3M": 91, "6M": 182, "1A": 365}
-PERIODS = ("3M", "6M", "1A", "MAX")
 SEGMENT_MARKET = {"br": Market.br, "us": Market.us, "crypto": Market.crypto}
 
 
@@ -40,9 +39,7 @@ class CorrelationResult:
 def build_correlation(
     db: Session, period: str = "1A", segment: str | None = None
 ) -> CorrelationResult:
-    period = period.upper()
-    if period not in PERIODS:
-        period = "1A"
+    period = normalize_period(period, "1A")
     market = SEGMENT_MARKET.get(segment) if segment else None
 
     result = CorrelationResult(period=period, segment=segment)
@@ -53,7 +50,7 @@ def build_correlation(
 
     positions = compute_positions(transactions).positions
     end = today_sp()
-    start = _window_start(period, end)
+    start = window_start(period, end)
 
     returns: dict[str, dict[date, float]] = {}
     # One series per ticker: a ticker held across custodies (hot/cold) shares a
@@ -90,12 +87,6 @@ def build_correlation(
     result.tickers = tickers
     result.matrix = matrix
     return result
-
-
-def _window_start(period: str, end: date) -> date:
-    if period == "MAX":
-        return date(2000, 1, 1)
-    return end - timedelta(days=PERIOD_DAYS[period])
 
 
 def _daily_returns(closes: dict[date, object]) -> dict[date, float]:

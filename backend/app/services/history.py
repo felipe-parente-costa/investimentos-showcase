@@ -5,7 +5,7 @@ Daily closes per ticker are fetched from the market's source (yfinance
 the `quotes` table — one row per (ticker, date). Missing dates (weekends,
 holidays) carry the previous close forward. Positions without a close for
 a given day (fixed income, delisted tickers) fall back to cost basis. USD
-values are converted with the PTAX closing rate of each day, per CLAUDE.md.
+values are converted with the PTAX closing rate of each day.
 
 brapi is deliberately NOT used here: its free plan caps daily history at 3
 months (range=max returns 400), so every call this module ever made to it
@@ -21,6 +21,7 @@ import math
 import threading
 from collections import defaultdict
 from dataclasses import dataclass, field
+from itertools import accumulate
 from datetime import date, datetime, time, timedelta, timezone
 from decimal import Decimal
 from typing import Callable, Literal
@@ -43,6 +44,7 @@ from app.services.tesouro import (
     parse_bond_ticker,
     treasury_pu_history,
 )
+from app.services.tickers import is_provisional_code
 
 logger = logging.getLogger(__name__)
 
@@ -102,6 +104,9 @@ class HistoryPoint:
     total_brl: Decimal
     # Cumulative Time-Weighted Return index, base 100 at the series start.
     twr_index: Decimal = Decimal("100")
+    # Money put in minus money taken out (sales and income) up to the day:
+    # the distance to total_brl is the gain since the start.
+    contributed_brl: Decimal = Decimal("0")
 
 
 @dataclass
@@ -255,6 +260,12 @@ def get_daily_closes(
         recent_slack = CRYPTO_RECENT_SLACK if market is Market.crypto else RECENT_SLACK
     needed_from, needed_until = needed or (start, end)
     if fetcher is None or _covers(series, needed_from, needed_until, recent_slack):
+        return series
+
+    if market is Market.br and not series and is_provisional_code(ticker):
+        # Asking costs ~0.8 s each inside the request, on every restart: a
+        # handful of provisional codes was most of the time the Risco screen
+        # took to open.
         return series
 
     if ticker in DEAD_HISTORY_TICKERS:
@@ -750,18 +761,16 @@ def compute_value_and_twr(
     return totals, twr
 
 
-def compute_value_twr_and_flows(
+def transactions_by_day(
     transactions: list[Transaction], data: MarketData
-) -> tuple[list[Decimal], list[Decimal], list[Decimal]]:
-    """compute_value_and_twr plus the day's net external flow in BRL
-    (contributions positive, withdrawals and income paid out negative) —
-    the very flows the TWR breaks on, so a money-weighted return computed
-    from them describes the same book."""
+) -> dict[date, list[Transaction]]:
+    """The ledger by the day the engine applies each row, in engine order.
+
+    A split takes effect the day its price stepped, not the day B3
+    credited it. Left on the credit date, the old quantity met the new
+    price for a day: a position read half its value between two normal
+    days, a -50% day and a +100% day that never happened."""
     ordered = sorted(transactions, key=_engine_order)
-    # A split takes effect the day its price stepped, not the day B3
-    # credited it. Left on the credit date, the old quantity met the new
-    # price for a day: a position read half its value on the credit date,
-    # between two normal days — a -50% day and a +100% day that never happened.
     stepped = {
         (step.ticker, step.credited): step.effective
         for step in split_steps(ordered, data)
@@ -773,7 +782,17 @@ def compute_value_twr_and_flows(
         if tx.operation is Operation.split:
             day = stepped.get((tx.ticker, tx.date), tx.date)
         by_day[day].append(tx)
+    return by_day
 
+
+def compute_value_twr_and_flows(
+    transactions: list[Transaction], data: MarketData
+) -> tuple[list[Decimal], list[Decimal], list[Decimal]]:
+    """compute_value_and_twr plus the day's net external flow in BRL
+    (contributions positive, withdrawals and income paid out negative) —
+    the very flows the TWR breaks on, so a money-weighted return computed
+    from them describes the same book."""
+    by_day = transactions_by_day(transactions, data)
     positions: dict[str, Position] = {}
     engine_warnings: list[str] = []
     twr_factor = Decimal("1")
@@ -841,11 +860,11 @@ def build_patrimony_history(
         return HistoryResult()
 
     data = load_market_data(db, transactions)
-    totals, twr = compute_value_and_twr(transactions, data)
+    totals, twr, flows = compute_value_twr_and_flows(transactions, data)
     result = HistoryResult(warnings=data.warnings)
     result.points = [
-        HistoryPoint(date=day, total_brl=total, twr_index=index)
-        for day, total, index in zip(data.days, totals, twr)
+        HistoryPoint(date=day, total_brl=total, twr_index=index, contributed_brl=contributed)
+        for day, total, index, contributed in zip(data.days, totals, twr, accumulate(flows))
     ]
     result.points = _sample(result.points, granularity)
     return result

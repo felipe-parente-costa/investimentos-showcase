@@ -10,10 +10,11 @@
 //
 // - the returns chart toggles five segments and six benchmarks
 //   independently, which is 2^11 combinations per period and currency;
-// - the transactions list filters, sorts and pages over 371 rows.
+// - the transactions list filters, sorts and pages over the whole ledger.
 //
-// The allocation screen's typed contribution is replaced in the demo by a few
-// fixed amounts the prerender freezes. Everything else is a closed list and
+// Typed amounts have no closed list either, so the demo offers a few fixed
+// choices the prerender freezes: the contribution in Metas e aporte, the
+// years and the allocation of the projection. Everything else is a closed list and
 // maps one to one.
 
 export const STATIC_DEMO = import.meta.env.VITE_STATIC_DEMO === 'true'
@@ -51,6 +52,18 @@ export function getMeta(): Promise<DemoMeta> {
   return readFile<DemoMeta>('meta.json')
 }
 
+let builtOn: string | null = null
+
+/** Reads the day the bundle was built. Awaited before the first render:
+ *  the period windows count back from that day, not from the visitor's. */
+export async function openStaticDemo(): Promise<void> {
+  builtOn = (await getMeta()).generated_at
+}
+
+export function demoToday(): Date | null {
+  return builtOn ? new Date(`${builtOn}T12:00:00`) : null
+}
+
 type Series = { key?: string }
 
 async function returnsFor(params: URLSearchParams): Promise<unknown> {
@@ -73,9 +86,7 @@ async function returnsFor(params: URLSearchParams): Promise<unknown> {
 type Row = Record<string, unknown>
 
 async function transactionsFor(params: URLSearchParams): Promise<unknown> {
-  const all = await readFile<{ items: Row[]; total: number }>(
-    slug('/transactions', 'limit=100000&offset=0'),
-  )
+  const all = await readFile<{ items: Row[]; total: number }>('transactions-all.json')
   let items = all.items
 
   const equals = (row: Row, field: string, value: string) =>
@@ -94,6 +105,10 @@ async function transactionsFor(params: URLSearchParams): Promise<unknown> {
   const to = params.get('date_to')
   if (to) items = items.filter((r) => String(r.date) <= to)
 
+  // The server's default view leaves the bookkeeping rows out and counts them.
+  const matching = items.length
+  if (params.get('adjustments') === 'false') items = items.filter((r) => !r.is_adjustment)
+
   const sort = params.get('sort') ?? 'date'
   const order = params.get('order') ?? 'desc'
   const direction = order === 'asc' ? 1 : -1
@@ -111,7 +126,7 @@ async function transactionsFor(params: URLSearchParams): Promise<unknown> {
   const total = items.length
   const offset = Number(params.get('offset') ?? 0)
   const limit = Number(params.get('limit') ?? 50)
-  return { items: items.slice(offset, offset + limit), total }
+  return { items: items.slice(offset, offset + limit), total, hidden_adjustments: matching - total }
 }
 
 /** Resolves a GET the app would have sent to the API. Anything that writes

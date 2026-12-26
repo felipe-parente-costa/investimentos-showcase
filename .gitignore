@@ -1,6 +1,8 @@
 # Databases — never commit portfolio data, demo or otherwise
 *.db
 *.db-journal
+*.db-wal
+*.db-shm
 *.sqlite3
 
 # Secrets / local config

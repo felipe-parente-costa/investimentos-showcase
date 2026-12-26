@@ -1,3 +1,4 @@
+import { formatTwoDecimals } from '../lib/format'
 import { cellColor, formatCoef, type HoveredCell } from '../lib/correlation'
 
 interface Props {
@@ -16,11 +17,11 @@ export default function CorrelationHeatmap({
   valueAt,
   showValues,
   onHover,
-  cellSize = 28,
-  labelWidth = 72,
+  cellSize = 34,
+  labelWidth = 84,
 }: Props) {
   return (
-    <div className="overflow-auto rounded-xl border border-slate-800 bg-slate-900 p-4">
+    <div className="overflow-auto">
       <div className="inline-block" onMouseLeave={() => onHover(null)}>
         {/* Column header labels, rotated. */}
         <div className="flex" style={{ paddingLeft: labelWidth }}>
@@ -31,7 +32,7 @@ export default function CorrelationHeatmap({
               className="flex items-end justify-center"
             >
               <span
-                className="whitespace-nowrap text-[10px] text-slate-400"
+                className="whitespace-nowrap text-xs text-slate-400"
                 style={{ writingMode: 'vertical-rl', transform: 'rotate(180deg)' }}
               >
                 {ticker}
@@ -42,7 +43,7 @@ export default function CorrelationHeatmap({
         {tickers.map((rowTicker) => (
           <div key={rowTicker} className="flex items-center">
             <div
-              className="truncate pr-2 text-right text-[11px] text-slate-400"
+              className="truncate pr-2 text-right text-xs text-slate-400"
               style={{ width: labelWidth }}
               title={rowTicker}
             >
@@ -60,9 +61,12 @@ export default function CorrelationHeatmap({
                     height: cellSize,
                     backgroundColor: cellColor(value),
                   }}
-                  className="flex items-center justify-center border border-slate-950/60 text-[9px] text-slate-100"
+                  className={`flex items-center justify-center border border-slate-950/60 text-xs ${
+                    // No fundo cheio a tinta do tema perde contraste.
+                    value != null && Math.abs(value) > 0.65 ? 'text-inkbrass' : 'text-slate-100'
+                  }`}
                 >
-                  {showValues && value != null ? value.toFixed(2) : ''}
+                  {showValues && value != null ? formatTwoDecimals(value) : ''}
                 </div>
               )
             })}

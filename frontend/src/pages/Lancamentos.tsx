@@ -1,6 +1,6 @@
 import { STATIC_DEMO } from '../api/staticDemo'
 import TickerLink from '../components/TickerLink'
-import { useCallback, useEffect, useState } from 'react'
+import { Fragment, useCallback, useEffect, useState } from 'react'
 import {
   transactionsCsvUrl,
   createTransaction,
@@ -13,6 +13,7 @@ import {
   type TransactionInput,
   type TransactionQuery,
 } from '../api/client'
+import AdjustmentsToggle from '../components/AdjustmentsToggle'
 import TransactionForm from '../components/TransactionForm'
 import {
   CUSTODY_LABELS,
@@ -32,7 +33,7 @@ const SOURCE_OPTIONS: Source[] = ['cei', 'avenue', 'binance', 'manual']
 
 const inputClass =
   'rounded-lg border border-slate-700 bg-slate-950 px-3 py-1.5 text-sm text-slate-200 ' +
-  'placeholder:text-slate-600 focus:border-sky-600 focus:outline-none'
+  'placeholder:text-slate-500 focus:border-sky-600 focus:outline-none'
 
 const COLUMNS: { key: SortField; label: string; numeric: boolean }[] = [
   { key: 'date', label: 'Data', numeric: false },
@@ -43,7 +44,7 @@ const COLUMNS: { key: SortField; label: string; numeric: boolean }[] = [
 ]
 
 export default function Lancamentos() {
-  const [items, setItems] = useState<Transaction[]>([])
+  const [items, setItems] = useState<Transaction[] | null>(null)
   const [total, setTotal] = useState(0)
   const [offset, setOffset] = useState(0)
   const [ticker, setTicker] = useState('')
@@ -53,8 +54,14 @@ export default function Lancamentos() {
   const [dateTo, setDateTo] = useState('')
   const [sort, setSort] = useState<SortField>('date')
   const [order, setOrder] = useState<'asc' | 'desc'>('desc')
+  const [showAdjustments, setShowAdjustments] = useState(false)
+  const [hiddenCount, setHiddenCount] = useState(0)
   const [editing, setEditing] = useState<Transaction | 'new' | null>(null)
   const [error, setError] = useState<string | null>(null)
+
+  // Quem filtra por transferência quer ver justamente os ajustes.
+  const wantsAdjustments = operation === 'transfer' || operation === 'custody_transfer'
+  const adjustments = showAdjustments || wantsAdjustments
 
   const load = useCallback(() => {
     getTransactions({
@@ -67,14 +74,16 @@ export default function Lancamentos() {
       order,
       limit: PAGE_SIZE,
       offset,
+      adjustments,
     })
       .then((data) => {
         setItems(data.items)
         setTotal(data.total)
+        setHiddenCount(data.hidden_adjustments)
         setError(null)
       })
       .catch(() => setError('Não foi possível carregar os lançamentos.'))
-  }, [ticker, source, operation, dateFrom, dateTo, sort, order, offset])
+  }, [ticker, source, operation, dateFrom, dateTo, sort, order, offset, adjustments])
 
   useEffect(() => {
     load()
@@ -124,7 +133,8 @@ export default function Lancamentos() {
   const pages = Math.max(1, Math.ceil(total / PAGE_SIZE))
 
   return (
-    <main className="mx-auto max-w-6xl space-y-4 p-6">
+    <main className="mx-auto max-w-6xl space-y-4 p-4 sm:p-6">
+      <h2 className="font-display text-xl font-semibold">Lançamentos</h2>
       <div className="flex flex-wrap items-end justify-between gap-3">
         <div className="flex flex-wrap items-end gap-3">
           <label className="flex flex-col gap-1">
@@ -188,7 +198,6 @@ export default function Lancamentos() {
             />
           </label>
         </div>
-        {/* Export and new entry both need the backend: off in the frozen showcase. */}
         {!STATIC_DEMO && (
           <div className="flex gap-2">
             <a
@@ -202,7 +211,7 @@ export default function Lancamentos() {
                 order,
               })}
               download
-              title="Todos os lançamentos com os filtros atuais, sem paginação"
+              title="Todos os lançamentos com os filtros atuais, sem paginação e sempre com os ajustes"
               className="rounded-lg border border-slate-700 px-3 py-1.5 text-sm text-slate-300 hover:bg-slate-800"
             >
               Exportar CSV
@@ -218,6 +227,14 @@ export default function Lancamentos() {
         )}
       </div>
 
+      {!wantsAdjustments && (
+        <AdjustmentsToggle
+          shown={showAdjustments}
+          hidden={hiddenCount}
+          onChange={onFilterChange(setShowAdjustments)}
+        />
+      )}
+
       {editing !== null && (
         <TransactionForm
           initial={editing === 'new' ? null : editing}
@@ -227,17 +244,74 @@ export default function Lancamentos() {
       )}
 
       {error && (
-        <div className="rounded-xl border border-red-900 bg-red-950/40 p-4 text-sm text-red-300">
+        <div className="rounded-xl border border-red-900 bg-alarm p-4 text-sm text-red-300">
           {error}
         </div>
       )}
 
-      <div className="overflow-x-auto rounded-xl border border-slate-800 bg-slate-900">
+      {/* Janela estreita: duas linhas por lançamento, com o valor à vista. */}
+      <ul className="divide-y divide-slate-800/60 rounded-xl border border-slate-800 bg-slate-900 text-sm sm:hidden">
+        {(items ?? []).map((tx) => (
+          <li key={tx.id} className="px-4 py-2.5">
+            <div className="flex items-baseline justify-between gap-3">
+              <span className="min-w-0 truncate">
+                <TickerLink ticker={tx.ticker} />
+                <span className="ml-2 text-slate-400">{OPERATION_LABELS[tx.operation]}</span>
+                {tx.is_adjustment && <span className="ml-2 text-xs text-slate-500">ajuste</span>}
+              </span>
+              <span className="shrink-0 font-medium tabular-nums">
+                {formatMoney(tx.total_value, tx.currency)}
+              </span>
+            </div>
+            <div className="mt-0.5 flex items-baseline justify-between gap-3 text-xs tabular-nums text-slate-500">
+              <span className="min-w-0 truncate">
+                {formatDate(tx.date)} · {SOURCE_LABELS[tx.source]}
+              </span>
+              <span className="shrink-0">
+                {Number(tx.quantity) !== 0 &&
+                  `${formatQuantity(tx.quantity)} × ${formatMoney(tx.unit_price, tx.currency)}`}
+              </span>
+            </div>
+            {tx.source === 'manual' && (
+              <div className="mt-1 flex gap-4 text-xs">
+                <button
+                  type="button"
+                  onClick={() => setEditing(tx)}
+                  className="py-1 text-sky-400 hover:underline"
+                >
+                  Editar
+                </button>
+                <button
+                  type="button"
+                  onClick={() => handleDelete(tx)}
+                  className="py-1 text-red-400 hover:underline"
+                >
+                  Excluir
+                </button>
+              </div>
+            )}
+          </li>
+        ))}
+        {!items?.length && (
+          <li className="px-4 py-6 text-center text-slate-500">
+            {items || error ? 'Nenhum lançamento encontrado.' : 'Carregando…'}
+          </li>
+        )}
+      </ul>
+
+      <div className="hidden overflow-x-auto rounded-xl border border-slate-800 bg-slate-900 sm:block">
         <table className="w-full text-sm">
           <thead>
-            <tr className="border-b border-slate-800 text-left text-xs uppercase tracking-wide text-slate-400">
+            <tr className="border-b border-slate-800 text-left text-xs text-slate-400">
               {COLUMNS.map((column) => (
-                <th key={column.key} className={column.numeric ? 'text-right' : ''}>
+                <Fragment key={column.key}>
+                {column.key === 'total_value' && (
+                  <>
+                    <th className="px-4 py-3 text-right font-medium">Quantidade</th>
+                    <th className="px-4 py-3 text-right font-medium">Preço</th>
+                  </>
+                )}
+                <th className={column.numeric ? 'text-right' : ''}>
                   <button
                     type="button"
                     onClick={() => toggleSort(column.key)}
@@ -249,14 +323,13 @@ export default function Lancamentos() {
                     {sort === column.key && (order === 'asc' ? ' ▲' : ' ▼')}
                   </button>
                 </th>
+                </Fragment>
               ))}
-              <th className="px-4 py-3 text-right">Quantidade</th>
-              <th className="px-4 py-3 text-right">Preço</th>
               <th className="px-4 py-3" />
             </tr>
           </thead>
           <tbody>
-            {items.map((tx) => (
+            {(items ?? []).map((tx) => (
               <tr
                 key={tx.id}
                 className="border-b border-slate-800/60 last:border-b-0 hover:bg-slate-800/40"
@@ -267,7 +340,7 @@ export default function Lancamentos() {
                   {tx.custody && (
                     <span
                       title={CUSTODY_LABELS[tx.custody]}
-                      className={`ml-2 rounded px-1.5 py-0.5 text-[10px] font-semibold uppercase tracking-wide ${
+                      className={`ml-2 rounded px-1.5 py-0.5 text-xs font-medium ${
                         tx.custody === 'cold_wallet'
                           ? 'bg-sky-500/15 text-sky-300'
                           : 'bg-amber-500/15 text-amber-300'
@@ -279,6 +352,14 @@ export default function Lancamentos() {
                 </td>
                 <td className="px-4 py-2 text-slate-300">
                   {OPERATION_LABELS[tx.operation]}
+                  {tx.is_adjustment && (
+                    <span
+                      title={tx.notes ?? undefined}
+                      className="ml-2 rounded bg-slate-500/20 px-1.5 py-0.5 text-xs font-medium text-slate-300"
+                    >
+                      ajuste
+                    </span>
+                  )}
                   {tx.operation === 'custody_transfer' &&
                     tx.custody_from &&
                     tx.custody_to && (
@@ -287,6 +368,13 @@ export default function Lancamentos() {
                         {CUSTODY_SHORT_LABELS[tx.custody_to]}
                       </span>
                     )}
+                </td>
+                {/* Provento em dólar chega só com o valor: sem quantidade nem preço. */}
+                <td className="px-4 py-2 text-right tabular-nums">
+                  {Number(tx.quantity) === 0 ? '—' : formatQuantity(tx.quantity)}
+                </td>
+                <td className="px-4 py-2 text-right tabular-nums">
+                  {Number(tx.unit_price) === 0 ? '—' : formatMoney(tx.unit_price, tx.currency)}
                 </td>
                 <td className="px-4 py-2 text-right tabular-nums">
                   {formatMoney(tx.total_value, tx.currency)}
@@ -301,12 +389,6 @@ export default function Lancamentos() {
                   >
                     {SOURCE_LABELS[tx.source]}
                   </span>
-                </td>
-                <td className="px-4 py-2 text-right tabular-nums">
-                  {formatQuantity(tx.quantity)}
-                </td>
-                <td className="px-4 py-2 text-right tabular-nums">
-                  {formatMoney(tx.unit_price, tx.currency)}
                 </td>
                 <td className="px-4 py-2 text-right">
                   {tx.source === 'manual' && !STATIC_DEMO ? (
@@ -326,21 +408,14 @@ export default function Lancamentos() {
                         Excluir
                       </button>
                     </span>
-                  ) : (
-                    <span
-                      className="text-xs text-slate-600"
-                      title="Linha importada: somente leitura. Para corrigir, crie um lançamento manual de ajuste."
-                    >
-                      somente leitura
-                    </span>
-                  )}
+                  ) : null}
                 </td>
               </tr>
             ))}
-            {items.length === 0 && (
+            {!items?.length && (
               <tr>
                 <td colSpan={8} className="px-4 py-6 text-center text-slate-500">
-                  Nenhum lançamento encontrado.
+                  {items || error ? 'Nenhum lançamento encontrado.' : 'Carregando…'}
                 </td>
               </tr>
             )}
@@ -348,12 +423,12 @@ export default function Lancamentos() {
         </table>
       </div>
 
-      <div className="flex items-center justify-between text-sm text-slate-400">
+      <div className="flex flex-wrap items-center justify-between gap-3 text-sm text-slate-400">
         <p>
-          {total} lançamentos · importados são somente leitura; correções viram um
+          {items && `${total} lançamentos · `}importados são somente leitura; correções viram um
           lançamento manual de ajuste
         </p>
-        <div className="flex items-center gap-2">
+        <div className="ml-auto flex items-center gap-2 whitespace-nowrap">
           <button
             type="button"
             disabled={offset === 0}

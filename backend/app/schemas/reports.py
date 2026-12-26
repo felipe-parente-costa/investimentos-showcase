@@ -62,6 +62,8 @@ class AnnualReportOut(BaseModel):
     irr_pct: Decimal | None
     cdi_pct: Decimal | None
     ibov_pct: Decimal | None
+    ipca_pct: Decimal | None
+    real_twr_pct: Decimal | None  # TWR above inflation
     months: list[Decimal | None]
 
 

@@ -53,6 +53,10 @@ class ParserWarning:
     date: date
     quantity: Decimal
     message: str
+    # "lending": a priced leg the lending reconciler may still explain away.
+    # "unmapped": a movement type the parser does not know, so the row was
+    # NOT imported — it stands whatever the reconciler concludes.
+    kind: str = "lending"
 
 
 @dataclass

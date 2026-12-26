@@ -23,7 +23,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.models.transaction import Transaction
-from app.services.benchmarks import benchmark_index_series
+from app.services.benchmarks import benchmark_index_series, ipca_rates
 from app.services.history import compute_value_twr_and_flows, load_market_data
 
 ZERO = Decimal("0")
@@ -49,6 +49,14 @@ class ReturnWindow:
     # fair yardstick for the TIR — CDI's own accumulated rate is a TWR.
     cdi_value_brl: Decimal | None = None
     cdi_irr_annual_pct: float | None = None
+    # The same flows corrected by inflation: what the money would need to be
+    # worth to have kept its purchasing power, that book's TIR, and the TIR
+    # above it. `ipca_month` is the last month IBGE published; the days after
+    # it repeat that month's rate.
+    ipca_value_brl: Decimal | None = None
+    ipca_irr_annual_pct: float | None = None
+    real_irr_annual_pct: float | None = None
+    ipca_month: date | None = None
     # Modified Dietz: the gain over the money at work, each flow weighted by
     # the share of the window it was invested. The standard rate for a
     # period with contributions in the middle (a month), and the one that
@@ -96,6 +104,8 @@ def window_return(
     start_index: int,
     final_value: Decimal | None = None,
     cdi: list[Decimal | None] | None = None,
+    ipca: list[Decimal | None] | None = None,
+    ipca_month: date | None = None,
 ) -> ReturnWindow:
     """Returns from `start_index` to the last day. The value held at the
     start counts as the first contribution; on day zero of the book there
@@ -118,7 +128,20 @@ def window_return(
     twr_pct = float(twr[-1] / base) - 1 if base > 0 else 0.0
     years = (days[-1] - days[start_index]).days / YEAR_DAYS
     twr_annual = (1 + twr_pct) ** (1 / years) - 1 if years >= 1 and twr_pct > -1 else None
-    cdi_value = _in_cdi(totals, flows, start_index, cdi) if cdi is not None else None
+
+    def in_index(
+        index: list[Decimal | None] | None,
+    ) -> tuple[Decimal | None, float | None]:
+        value = _in_index(totals, flows, start_index, index) if index is not None else None
+        if value is None:
+            return None, None
+        return value, xirr(
+            sorted(invested + [(days[-1], float(value))], key=lambda flow: flow[0])
+        )
+
+    cdi_value, cdi_irr = in_index(cdi)
+    ipca_value, ipca_irr = in_index(ipca)
+    irr = xirr(dated)
     gain = end_value - start_value - net
     return ReturnWindow(
         key=key,
@@ -126,16 +149,20 @@ def window_return(
         end=days[-1],
         twr_pct=twr_pct,
         twr_annual_pct=twr_annual,
-        irr_annual_pct=xirr(dated),
+        irr_annual_pct=irr,
         gain_brl=gain,
         net_contributions_brl=net,
         dietz_pct=_dietz(days, flows, start_index, start_value, gain),
         cdi_value_brl=cdi_value,
-        cdi_irr_annual_pct=(
-            xirr(sorted(invested + [(days[-1], float(cdi_value))], key=lambda flow: flow[0]))
-            if cdi_value is not None
+        cdi_irr_annual_pct=cdi_irr,
+        ipca_value_brl=ipca_value,
+        ipca_irr_annual_pct=ipca_irr,
+        real_irr_annual_pct=(
+            (1 + irr) / (1 + ipca_irr) - 1
+            if irr is not None and ipca_irr is not None
             else None
         ),
+        ipca_month=ipca_month if ipca_value is not None else None,
     )
 
 
@@ -184,30 +211,30 @@ def _invested(
     return dated
 
 
-def _in_cdi(
+def _in_index(
     totals: list[Decimal],
     flows: list[Decimal],
     start_index: int,
-    cdi: list[Decimal | None],
+    index: list[Decimal | None],
 ) -> Decimal | None:
-    """What the window's money would be worth today had every flow gone to
-    CDI on its own date. Same timing as the TWR: a contribution earns its
+    """What the window's money would be worth today had every flow followed
+    `index` (CDI, IPCA) from its own date. Same timing as the TWR: a contribution earns its
     own day (index of the day before), a withdrawal leaves at the end of it
     (index of that day); the opening value is held from the end of the
-    start day. None when CDI does not cover the window."""
-    last = cdi[-1]
+    start day. None when the index does not cover the window."""
+    last = index[-1]
     if last is None:
         return None
     value = ZERO
     if start_index > 0:
-        base = cdi[start_index]
+        base = index[start_index]
         if base is None:
             return None
         value += totals[start_index] * last / base
     for i in range(start_index + 1 if start_index > 0 else 0, len(flows)):
         if not flows[i]:
             continue
-        base = cdi[i - 1] if flows[i] > 0 else cdi[i]
+        base = index[i - 1] if flows[i] > 0 else index[i]
         if i == 0 and flows[i] > 0:
             base = HUNDRED  # before the first day the index stands at its base
         if base is None:
@@ -224,24 +251,23 @@ def build_return_summary(
         return []
     data = load_market_data(db, transactions)
     totals, twr, flows = compute_value_twr_and_flows(transactions, data)
-    cdi = benchmark_index_series(db, data.days, ("cdi",))[0].get("cdi")
-    windows = [window_return("max", data.days, totals, twr, flows, 0, final_value, cdi)]
+    indexes = benchmark_index_series(db, data.days, ("cdi", "ipca"))[0]
+    published = ipca_rates(db, data.days[0], data.days[-1])
+
+    def window(key: str, start_index: int) -> ReturnWindow:
+        return window_return(
+            key, data.days, totals, twr, flows, start_index, final_value,
+            indexes.get("cdi"), indexes.get("ipca"), max(published, default=None),
+        )
+
+    windows = [window("max", 0)]
     # The month so far, from the previous month's last day (the whole book
     # when it started this month).
     month_base = data.days[-1].replace(day=1) - timedelta(days=1)
     windows.append(
-        window_return(
-            "month", data.days, totals, twr, flows,
-            data.days.index(month_base) if month_base >= data.days[0] else 0,
-            final_value, cdi,
-        )
+        window("month", data.days.index(month_base) if month_base >= data.days[0] else 0)
     )
     year_ago = data.days[-1] - timedelta(days=YEAR_DAYS)
     if year_ago > data.days[0]:
-        windows.append(
-            window_return(
-                "12m", data.days, totals, twr, flows, data.days.index(year_ago),
-                final_value, cdi,
-            )
-        )
+        windows.append(window("12m", data.days.index(year_ago)))
     return windows

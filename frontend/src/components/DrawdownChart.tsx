@@ -8,7 +8,7 @@ import {
   YAxis,
 } from 'recharts'
 import type { RiskPoint } from '../api/client'
-import { formatPercent } from '../lib/format'
+import { formatPercent, minus } from '../lib/format'
 import { SkeletonChart } from './Skeleton'
 
 const monthFormatter = new Intl.DateTimeFormat('pt-BR', { month: 'short', year: '2-digit' })
@@ -20,11 +20,15 @@ interface Props {
 }
 
 export default function DrawdownChart({ points, error }: Props) {
+  const worst = Math.min(0, ...(points ?? []).map((p) => p.value))
+  const step = [0.01, 0.02, 0.05, 0.1, 0.2].find((s) => -worst / s <= 5) ?? 0.25
+  const floor = Math.max(1, Math.ceil(-worst / step - 1e-9))
+  const ticks = Array.from({ length: floor + 1 }, (_, index) => -index * step)
   const data = (points ?? []).map((p) => ({ date: p.date, value: p.value }))
 
   return (
     <div className="rounded-xl border border-slate-800 bg-slate-900 p-6">
-      <p className="text-section">Curva de drawdown</p>
+      <p className="text-section">Queda desde o pico, dia a dia</p>
       <p className="mb-3 text-xs text-slate-500">
         Queda em relação ao pico do patrimônio (TWR) até cada data, no período selecionado.
       </p>
@@ -36,8 +40,8 @@ export default function DrawdownChart({ points, error }: Props) {
             <AreaChart data={data} margin={{ top: 4, right: 8, bottom: 0, left: 8 }}>
               <defs>
                 <linearGradient id="drawdown" x1="0" y1="0" x2="0" y2="1">
-                  <stop offset="0%" stopColor="var(--color-red-400)" stopOpacity={0.05} />
-                  <stop offset="100%" stopColor="var(--color-red-400)" stopOpacity={0.35} />
+                  <stop offset="0%" stopColor="var(--color-slate-400)" stopOpacity={0.05} />
+                  <stop offset="100%" stopColor="var(--color-slate-400)" stopOpacity={0.35} />
                 </linearGradient>
               </defs>
               <CartesianGrid stroke="var(--color-slate-800)" vertical={false} />
@@ -52,15 +56,16 @@ export default function DrawdownChart({ points, error }: Props) {
                 minTickGap={48}
               />
               <YAxis
-                domain={['dataMin', 0]}
-                tickFormatter={(value: number) => formatPercent(value)}
+                domain={[-floor * step, 0]}
+                ticks={ticks}
+                tickFormatter={(value: number) => minus(`${Math.round(value * 100)}%`)}
                 tick={{ fill: 'var(--color-slate-500)', fontSize: 12 }}
                 axisLine={false}
                 tickLine={false}
                 width={56}
               />
               <Tooltip
-                formatter={(value) => [formatPercent(Number(value)), 'Drawdown']}
+                formatter={(value) => [formatPercent(Number(value)), 'Abaixo do pico']}
                 labelFormatter={(label) =>
                   dayFormatter.format(new Date(`${String(label)}T12:00:00`))
                 }
@@ -74,7 +79,7 @@ export default function DrawdownChart({ points, error }: Props) {
               <Area
                 type="monotone"
                 dataKey="value"
-                stroke="var(--color-red-400)"
+                stroke="var(--color-slate-400)"
                 strokeWidth={1.5}
                 fill="url(#drawdown)"
               />

@@ -1,4 +1,3 @@
-import { STATIC_DEMO } from '../api/staticDemo'
 import TickerLink from '../components/TickerLink'
 import { useEffect, useState } from 'react'
 import {
@@ -13,7 +12,9 @@ import {
   type MoversFilter,
   type MoversResponse,
 } from '../api/client'
-import { SkeletonCard } from '../components/Skeleton'
+import { SkeletonCard, SkeletonRows } from '../components/Skeleton'
+import { Stat } from '../components/Stat'
+import { FROZEN } from '../lib/webCopy'
 
 // Indicators here are CONTEXT, not signals: no buy/sell arrows, no alerts, no
 // "cheap/expensive". Only numbers, the source's own textual class (F&G), and
@@ -50,10 +51,23 @@ function fmtDate(value: string | null): string {
 // F&G canonical scale (alternative.me): fear = red … greed = green.
 function fngColor(value: number | null): string {
   if (value == null) return 'var(--color-slate-500)'
-  if (value < 25) return '#ef4444'
-  if (value < 50) return '#f97316'
-  if (value < 75) return '#a3e635'
-  return '#22c55e'
+  if (value < 25) return 'var(--color-fng-1)'
+  if (value < 50) return 'var(--color-fng-2)'
+  if (value < 75) return 'var(--color-fng-3)'
+  return 'var(--color-fng-4)'
+}
+
+// A escala é da fonte (alternative.me); só o rótulo vai em português.
+const FNG_LABELS: Record<string, string> = {
+  'Extreme Fear': 'Medo extremo',
+  Fear: 'Medo',
+  Neutral: 'Neutro',
+  Greed: 'Ganância',
+  'Extreme Greed': 'Ganância extrema',
+}
+
+function fngLabel(classification: string | null | undefined): string {
+  return classification ? (FNG_LABELS[classification] ?? classification) : ''
 }
 
 function Card({
@@ -73,14 +87,14 @@ function Card({
     <div className="rounded-xl border border-slate-800 bg-slate-900 p-5">
       <div className="flex items-baseline justify-between gap-2">
         <p className="text-sm text-slate-400">{title}</p>
-        {stale && !STATIC_DEMO && (
-          <span className="rounded bg-amber-500/15 px-1.5 py-0.5 text-[10px] font-semibold uppercase text-amber-300">
+        {stale && !FROZEN && (
+          <span className="rounded bg-amber-500/15 px-1.5 py-0.5 text-xs font-semibold uppercase text-amber-300">
             desatualizado
           </span>
         )}
       </div>
       {children}
-      <p className="mt-3 text-[11px] text-slate-500">
+      <p className="mt-3 text-xs text-slate-500">
         {asOf ? `${fmtDate(asOf)} · ` : ''}fonte: {source}
       </p>
     </div>
@@ -116,51 +130,70 @@ function btcChangeNode(pctStr: string | null) {
   )
 }
 
-function IndicatorCard({ ind }: { ind: MarketIndicator }) {
-  const v = ind.value != null ? Number(ind.value) : null
-  // Ratios (< 1, e.g. ETH/BTC) need more decimals than index points.
-  const formatted =
-    v == null ? '—' : Math.abs(v) < 1 ? num4dec.format(v) : num.format(v)
-  const suffix = ind.unit && ind.unit !== '%' ? ` ${ind.unit}` : ''
-  const mainValue = (
-    <p className="mt-1 flex items-baseline text-2xl font-semibold tabular-nums text-slate-100">
-      <span>
-        {formatted}
-        {v != null && ind.unit === '%' && '%'}
-        {v != null && <span className="text-sm text-slate-500">{suffix}</span>}
-      </span>
-      <ChangeArrow ind={ind} />
-    </p>
+// Ratios (< 1, e.g. ETH/BTC) need more decimals than index points.
+function indicatorValue(ind: MarketIndicator): string {
+  if (ind.value == null) return '—'
+  const v = Number(ind.value)
+  const formatted = Math.abs(v) < 1 ? num4dec.format(v) : num.format(v)
+  return ind.unit === '%' ? `${formatted}%` : formatted
+}
+
+// Os índices num cartão só: nome, valor e variação. A data aparece quando a
+// leitura está atrasada.
+function IndicesCard({ indicators }: { indicators: MarketIndicator[] }) {
+  return (
+    <div className="rounded-xl border border-slate-800 bg-slate-900 p-4 sm:p-6">
+      <p className="mb-4 text-section">Índices e juros</p>
+      <div className="grid grid-cols-2 gap-x-6 gap-y-4 sm:grid-cols-3">
+        {indicators.map((ind) => (
+          <Stat
+            key={ind.key}
+            label={ind.label}
+            hint={ind.stale && !FROZEN ? `desatualizado, de ${fmtDate(ind.as_of)}` : undefined}
+          >
+            {indicatorValue(ind)}
+            <ChangeArrow ind={ind} />
+          </Stat>
+        ))}
+      </div>
+      <p className="mt-4 text-xs text-slate-500">
+        Variação contra o fechamento anterior. Fontes:{' '}
+        {[...new Set(indicators.map((ind) => ind.source))].join(', ')}.
+      </p>
+    </div>
   )
-  // BTC card: price is the headline (with the colored 24h change inline),
-  // dominance is a small gray subtext below (same style as the Mayer subtext).
-  // Dual-source by construction: the price/24h overlay is Binance (only present
-  // when it answered), dominance is ind.source (coingecko) — label both. When
-  // the overlay is absent the card is dominance-only and ind.source alone is right.
-  if (ind.btc_price_usd != null) {
+}
+
+// Price is the headline (with the colored 24h change inline), dominance is a
+// small subtext below. Dual-source by construction: the price overlay is
+// Binance (only present when it answered), dominance is ind.source
+// (coingecko) — label both. Without the overlay the card is dominance-only
+// and ind.source alone is right.
+function BitcoinCard({ ind }: { ind: MarketIndicator }) {
+  if (ind.btc_price_usd == null) {
     return (
-      <Card
-        title="Bitcoin (BTC)"
-        source={`binance (preço) · ${ind.source} (dominância)`}
-        asOf={ind.as_of}
-        stale={ind.stale}
-      >
-        <p className="mt-1 flex items-baseline gap-2 text-2xl font-semibold tabular-nums text-slate-100">
-          <span>
-            <span className="text-sm text-slate-500">US$ </span>
-            {usd0.format(Number(ind.btc_price_usd))}
-          </span>
-          {btcChangeNode(ind.btc_change_pct)}
-        </p>
-        <p className="mt-2 text-sm text-slate-400">
-          Dominância: {v != null ? `${num.format(v)}%` : '—'}
+      <Card title={ind.label} source={ind.source} asOf={ind.as_of} stale={ind.stale}>
+        <p className="mt-1 text-2xl font-semibold tabular-nums text-slate-100">
+          {indicatorValue(ind)}
         </p>
       </Card>
     )
   }
   return (
-    <Card title={ind.label} source={ind.source} asOf={ind.as_of} stale={ind.stale}>
-      {mainValue}
+    <Card
+      title="Bitcoin (BTC)"
+      source={`binance (preço) · ${ind.source} (dominância)`}
+      asOf={ind.as_of}
+      stale={ind.stale}
+    >
+      <p className="mt-1 flex items-baseline gap-2 text-2xl font-semibold tabular-nums text-slate-100">
+        <span>
+          <span className="text-sm text-slate-500">US$ </span>
+          {usd0.format(Number(ind.btc_price_usd))}
+        </span>
+        {btcChangeNode(ind.btc_change_pct)}
+      </p>
+      <p className="mt-2 text-sm text-slate-400">Dominância: {indicatorValue(ind)}</p>
     </Card>
   )
 }
@@ -175,7 +208,7 @@ function fngRow(label: string, e: FngEntry | null) {
           style={{ backgroundColor: fngColor(e?.value ?? null) }}
         />
         <span className="tabular-nums text-slate-300">{e?.value ?? '—'}</span>
-        <span className="text-slate-500">{e?.classification ?? ''}</span>
+        <span className="text-slate-500">{fngLabel(e?.classification)}</span>
       </span>
     </div>
   )
@@ -187,11 +220,11 @@ function FngCard({ fng }: { fng: Fng }) {
   return (
     <Card title="Medo & Ganância (cripto)" source={fng.source} asOf={t?.date} stale={fng.stale}>
       <div className="mt-1 flex items-baseline gap-2">
-        <span className="text-3xl font-semibold tabular-nums" style={{ color }}>
+        <span className="text-2xl font-semibold tabular-nums" style={{ color }}>
           {t?.value ?? '—'}
         </span>
         <span className="text-sm font-medium" style={{ color }}>
-          {t?.classification ?? ''}
+          {fngLabel(t?.classification)}
         </span>
       </div>
       <div className="mt-3 space-y-1 border-t border-slate-800 pt-2">
@@ -216,7 +249,7 @@ function MayerCard({ mayer }: { mayer: Mayer }) {
   return (
     <Card title="Múltiplo de Mayer (BTC)" source={mayer.source} asOf={mayer.as_of} stale={mayer.stale}>
       <p className="mt-1 text-2xl font-semibold tabular-nums text-slate-100">{value}</p>
-      <p className="mt-0.5 text-[11px] text-slate-500">
+      <p className="mt-0.5 text-xs text-slate-500">
         preço ÷ média 200d{mayer.price != null && mayer.ma200 != null
           ? ` · ${num.format(Number(mayer.price))} ÷ ${num.format(Number(mayer.ma200))}`
           : ''}
@@ -229,14 +262,14 @@ function MayerCard({ mayer }: { mayer: Mayer }) {
               style={{ left: `${pos * 100}%` }}
             />
           </div>
-          <div className="mt-1 flex justify-between text-[10px] text-slate-500 tabular-nums">
-            <span>mín {mayer.min}</span>
+          <div className="mt-1 flex justify-between text-xs text-slate-500 tabular-nums">
+            <span>mín {mayer.min != null ? num4.format(Number(mayer.min)) : '—'}</span>
             <span>
               {mayer.percentile != null
                 ? `${pct1.format(Number(mayer.percentile))} do hist. (${mayer.years}a)`
                 : ''}
             </span>
-            <span>máx {mayer.max}</span>
+            <span>máx {mayer.max != null ? num4.format(Number(mayer.max)) : '—'}</span>
           </div>
         </div>
       )}
@@ -275,7 +308,7 @@ function MoverRow({ m, showWindow = false }: { m: Mover; showWindow?: boolean })
           <span className="ml-1.5 text-xs text-slate-500">{m.asset_name}</span>
         )}
         {showWindow && (
-          <span className="ml-1.5 text-[10px] uppercase tracking-wide text-slate-600">
+          <span className="ml-1.5 text-xs uppercase tracking-wide text-slate-500">
             24h
           </span>
         )}
@@ -292,7 +325,7 @@ function MoverRow({ m, showWindow = false }: { m: Mover; showWindow?: boolean })
 }
 
 function MoverList({ rows, showWindow }: { rows: Mover[]; showWindow?: boolean }) {
-  if (rows.length === 0) return <p className="py-2 text-sm text-slate-600">—</p>
+  if (rows.length === 0) return <p className="py-2 text-sm text-slate-500">—</p>
   return (
     <ul className="divide-y divide-slate-800/60">
       {rows.map((m) => (
@@ -339,7 +372,7 @@ function MoversCard({ data }: { data: MoversResponse }) {
           below a hairline with a "Cripto · 24h" eyebrow encoding the window. */}
       {filter === 'all' && data.crypto_info.length > 0 && (
         <div className="mt-4 border-t border-slate-800 pt-3">
-          <p className="mb-1 text-[11px] font-medium uppercase tracking-wide text-slate-500">
+          <p className="mb-1 text-xs font-medium uppercase tracking-wide text-slate-500">
             Cripto · 24h
           </p>
           <div className="grid grid-cols-1 gap-x-10 sm:grid-cols-2">
@@ -348,7 +381,7 @@ function MoversCard({ data }: { data: MoversResponse }) {
         </div>
       )}
 
-      <p className="mt-3 text-[11px] text-slate-500">
+      <p className="mt-3 text-xs text-slate-500">
         Variação vs. fechamento anterior · cripto: 24h Binance · ações BR/EUA e
         cripto da carteira, exceto renda fixa
         {data.skipped > 0 && ` · ${data.skipped} sem variação/cotação`}
@@ -357,18 +390,10 @@ function MoversCard({ data }: { data: MoversResponse }) {
   )
 }
 
-function Block({ title, children }: { title: string; children: React.ReactNode }) {
-  return (
-    <section className="space-y-3">
-      <h3 className="text-sm font-medium text-slate-300">{title}</h3>
-      <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">{children}</div>
-    </section>
-  )
-}
-
 export default function Mercado() {
   const [data, setData] = useState<MarketResponse | null>(null)
-  const [movers, setMovers] = useState<MoversResponse | null>(null)
+  // `false`: a leitura falhou; nulo: ainda carregando.
+  const [movers, setMovers] = useState<MoversResponse | null | false>(null)
   const [error, setError] = useState(false)
   const [loading, setLoading] = useState(false)
 
@@ -403,7 +428,9 @@ export default function Mercado() {
       .then((d) => {
         if (!cancelled) setMovers(d)
       })
-      .catch(() => undefined)
+      .catch(() => {
+        if (!cancelled) setMovers(false)
+      })
     // Poll every 15 min while the page is open: the server serves the macro
     // indicators from their 30-min cache and overlays the fresh (15-min) BTC
     // price/24h change, so the BTC card stays current without forcing a full
@@ -418,7 +445,7 @@ export default function Mercado() {
   }, [])
 
   return (
-    <main className="mx-auto max-w-6xl space-y-6 p-6">
+    <main className="mx-auto max-w-6xl space-y-6 p-4 sm:p-6">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
           <h2 className="font-display text-xl font-semibold">Mercado</h2>
@@ -428,18 +455,20 @@ export default function Mercado() {
             {data && ` Atualizado ${timeFmt.format(new Date(data.fetched_at))}.`}
           </p>
         </div>
-        <button
-          type="button"
-          onClick={() => load(true)}
-          disabled={loading}
-          className="rounded-lg border border-slate-700 px-3 py-1.5 text-sm text-slate-300 hover:bg-slate-800 disabled:opacity-50"
-        >
-          {loading ? 'Atualizando…' : 'Atualizar'}
-        </button>
+        {!FROZEN && (
+          <button
+            type="button"
+            onClick={() => load(true)}
+            disabled={loading}
+            className="rounded-lg border border-slate-700 px-3 py-1.5 text-sm text-slate-300 hover:bg-slate-800 disabled:opacity-50"
+          >
+            {loading ? 'Atualizando…' : 'Atualizar'}
+          </button>
+        )}
       </div>
 
       {error && !data && (
-        <div className="rounded-xl border border-red-900 bg-red-950/40 p-4 text-sm text-red-300">
+        <div className="rounded-xl border border-red-900 bg-alarm p-4 text-sm text-red-300">
           Não foi possível carregar os indicadores.
         </div>
       )}
@@ -456,23 +485,29 @@ export default function Mercado() {
       )}
 
       {data && (
-        <div className="space-y-8">
+        <div className="space-y-6">
+          {movers === null && <SkeletonRows />}
           {movers && <MoversCard data={movers} />}
-          <Block title="Cripto">
-            <FngCard fng={data.fng} />
-            <IndicatorCard ind={data.btc_dominance} />
-            <MayerCard mayer={data.mayer} />
-          </Block>
-          <Block title="Ações / mercado amplo">
-            <IndicatorCard ind={data.ibov} />
-            <IndicatorCard ind={data.sp500} />
-            <IndicatorCard ind={data.vix} />
-          </Block>
-          <Block title="Câmbio / macro">
-            <IndicatorCard ind={data.dxy} />
-            <IndicatorCard ind={data.treasury_3m} />
-            <IndicatorCard ind={data.treasury_10y} />
-          </Block>
+          <IndicesCard
+            indicators={[
+              data.ibov,
+              data.sp500,
+              data.vix,
+              data.dxy,
+              data.treasury_3m,
+              data.treasury_10y,
+            ]}
+          />
+          <details>
+            <summary className="cursor-pointer text-sm text-sky-400 hover:underline">
+              Termômetros de cripto: medo e ganância, dominância e Múltiplo de Mayer
+            </summary>
+            <div className="mt-4 grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
+              <FngCard fng={data.fng} />
+              <BitcoinCard ind={data.btc_dominance} />
+              <MayerCard mayer={data.mayer} />
+            </div>
+          </details>
         </div>
       )}
     </main>

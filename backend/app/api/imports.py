@@ -95,6 +95,10 @@ def _require_extension(file: UploadFile, extension: str, expected: str) -> None:
         )
 
 
+def _quantity(value: Decimal) -> str:
+    return f"{value.normalize():f}".replace(".", ",")
+
+
 def _assertion_warnings(
     db: Session, assertions: list[PositionAssertion]
 ) -> list[ParserWarning]:
@@ -145,10 +149,11 @@ def _assertion_warnings(
                 date=a.date,
                 quantity=a.quantity,
                 message=(
-                    f"B3 states {ticker} at {a.quantity} on {a.date}; the book "
-                    f"computes {book} on that date. Nothing was imported from "
-                    f"this row — it is a position statement, not a movement. "
-                    f"Reconcile manually if the broker agrees with B3."
+                    f"A B3 informa {_quantity(a.quantity)} {ticker} em "
+                    f"{a.date:%d/%m/%Y}; o Lastro calcula {_quantity(book)} nessa "
+                    f"data. É uma posição informada, não uma movimentação: nada foi "
+                    f"importado desta linha. Se a corretora concordar com a B3, "
+                    f"corrija com um lançamento manual."
                 ),
             )
         )

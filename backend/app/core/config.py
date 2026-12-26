@@ -13,6 +13,10 @@ class Settings(BaseSettings):
     scheduler_enabled: bool = True
     backup_dir: Path = BASE_DIR / "backups"
     backup_keep: int = 30
+    # Manual snapshots (any other *.db in backup_dir, e.g. the one taken
+    # before a data change) are kept this many days, then deleted by the
+    # daily backup. 0 = keep forever.
+    backup_manual_keep_days: int = 60
     # Second copy of each backup outside the WSL virtual disk (e.g. a
     # /mnt/c path), so losing the ext4.vhdx does not take the backups with
     # it. Empty = off.

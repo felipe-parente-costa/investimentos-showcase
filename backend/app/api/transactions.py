@@ -21,6 +21,7 @@ from app.core.db import get_db
 from app.models.enums import AssetClass, Market, Operation, Source
 from app.models.transaction import Transaction
 from app.schemas.transactions import TransactionIn, TransactionListOut, TransactionOut
+from app.services.adjustments import load_adjustment_ids
 from app.services.importer import compute_import_hash
 from app.services.portfolio import compute_positions
 
@@ -74,19 +75,31 @@ def list_transactions(
     order: str = "desc",
     limit: int = 50,
     offset: int = 0,
+    adjustments: bool = True,
     db: Session = Depends(get_db),
 ) -> TransactionListOut:
     limit = max(1, min(limit, 200))
     query = _filtered(ticker, source, operation, date_from, date_to)
-    total = db.execute(
+    matching = db.execute(
         select(func.count()).select_from(query.subquery())
     ).scalar_one()
+    marked = load_adjustment_ids(db)
+    if not adjustments:
+        query = query.where(Transaction.id.not_in(marked))
+    total = (
+        matching
+        if adjustments
+        else db.execute(select(func.count()).select_from(query.subquery())).scalar_one()
+    )
     items = (
         db.execute(_ordered(query, sort, order).limit(limit).offset(max(0, offset)))
         .scalars()
         .all()
     )
-    return TransactionListOut(items=items, total=total)
+    out = [TransactionOut.model_validate(tx) for tx in items]
+    for item in out:
+        item.is_adjustment = item.id in marked
+    return TransactionListOut(items=out, total=total, hidden_adjustments=matching - total)
 
 
 CSV_COLUMNS = (

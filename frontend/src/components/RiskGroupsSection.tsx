@@ -7,11 +7,12 @@ import {
   type RiskGroup,
   type RiskGroupBy,
 } from '../api/client'
-import { formatPercent } from '../lib/format'
-import AllocationDonut from './AllocationDonut'
+import { formatMoney, formatPercent } from '../lib/format'
+import type { Period } from '../lib/periods'
 import CorrelationHeatmap from './CorrelationHeatmap'
 import CorrelationLegend from './CorrelationLegend'
 import { formatCoef, type HoveredCell } from '../lib/correlation'
+import Info from './Info'
 import { SkeletonChart } from './Skeleton'
 
 const GROUP_BY_OPTIONS: { value: RiskGroupBy; label: string }[] = [
@@ -24,7 +25,8 @@ const TOP_N = 10
 // instead of each claiming the full width (the default 28px/72px sizing
 // CorrelationHeatmap uses everywhere else).
 const COMPACT_CELL = 20
-const COMPACT_LABEL = 56
+const TICKER_LABEL = 60
+const GROUP_LABEL = 128
 
 interface HeatmapPanelProps {
   title: string
@@ -32,9 +34,10 @@ interface HeatmapPanelProps {
   tickers: string[]
   valueAt: (a: string, b: string) => number | null
   emptyMessage: string
+  labelWidth: number
 }
 
-function HeatmapPanel({ title, subtitle, tickers, valueAt, emptyMessage }: HeatmapPanelProps) {
+function HeatmapPanel({ title, subtitle, tickers, valueAt, emptyMessage, labelWidth }: HeatmapPanelProps) {
   const [hovered, setHovered] = useState<HoveredCell | null>(null)
   return (
     <div className="space-y-2">
@@ -50,7 +53,7 @@ function HeatmapPanel({ title, subtitle, tickers, valueAt, emptyMessage }: Heatm
           showValues={false}
           onHover={setHovered}
           cellSize={COMPACT_CELL}
-          labelWidth={COMPACT_LABEL}
+          labelWidth={labelWidth}
         />
       ) : (
         <p className="text-sm text-slate-500">{emptyMessage}</p>
@@ -66,6 +69,7 @@ interface Props {
   groupBy: RiskGroupBy
   onGroupByChange: (value: RiskGroupBy) => void
   error: boolean
+  period: Period
 }
 
 export default function RiskGroupsSection({
@@ -75,12 +79,9 @@ export default function RiskGroupsSection({
   groupBy,
   onGroupByChange,
   error,
+  period,
 }: Props) {
-  const donutSlices = useMemo(
-    () =>
-      (groups ?? []).map((g) => ({ label: g.label, value: Number(g.market_value_brl) })),
-    [groups],
-  )
+  const heaviest = Math.max(...(groups ?? []).map((g) => g.weight_pct), 0.0001)
 
   const groupLabels = useMemo(() => groupCorrelation?.labels ?? [], [groupCorrelation])
   const groupValueAt = useMemo(() => {
@@ -101,7 +102,7 @@ export default function RiskGroupsSection({
 
   useEffect(() => {
     let cancelled = false
-    getCorrelation({ period: '1A', segment: '' })
+    getCorrelation({ period, segment: '' })
       .then((data) => {
         if (!cancelled) setAssetCorrelation(data)
       })
@@ -125,7 +126,7 @@ export default function RiskGroupsSection({
     return () => {
       cancelled = true
     }
-  }, [])
+  }, [period])
 
   const topTickers = useMemo(() => {
     const tickers = assetCorrelation?.tickers ?? []
@@ -177,14 +178,7 @@ export default function RiskGroupsSection({
 
       {!error && groups !== null && (
         <>
-          <div className="grid grid-cols-1 gap-6 lg:grid-cols-2">
-            <AllocationDonut
-              title={`Alocação por ${groupBy === 'sector' ? 'setor' : 'sub-setor'}`}
-              slices={donutSlices}
-              maxSlices={8}
-              size="lg"
-            />
-
+          <div>
             <div className="overflow-x-auto">
               <table className="w-full min-w-[480px] text-sm">
                 <thead>
@@ -192,9 +186,16 @@ export default function RiskGroupsSection({
                     <th className="py-2 pr-3 font-normal">
                       {groupBy === 'sector' ? 'Setor' : 'Sub-setor'}
                     </th>
-                    <th className="py-2 pr-3 text-right font-normal">Peso</th>
-                    <th className="py-2 pr-3 text-right font-normal">Vol. anual.</th>
-                    <th className="py-2 pr-3 text-right font-normal">Contrib. risco</th>
+                    <th className="py-2 pr-3 font-normal" colSpan={2}>Peso</th>
+                    <th className="py-2 pr-3 text-right font-normal">Valor</th>
+                    <th className="py-2 pr-3 text-right font-normal">
+                Vol. anual.
+                <Info term="volatilidade" />
+              </th>
+                    <th className="py-2 pr-3 text-right font-normal">
+                Contrib. risco
+                <Info term="contribuicaoRisco" />
+              </th>
                     <th className="py-2 pr-3 text-right font-normal">Corr. intra</th>
                   </tr>
                 </thead>
@@ -207,8 +208,19 @@ export default function RiskGroupsSection({
                           ({g.position_count})
                         </span>
                       </td>
+                      <td className="w-1/4 py-2 pr-3">
+                        <span className="block h-2 rounded-full bg-slate-800/60">
+                          <span
+                            className="block h-2 rounded-full bg-slate-500"
+                            style={{ width: `${(g.weight_pct / heaviest) * 100}%` }}
+                          />
+                        </span>
+                      </td>
                       <td className="py-2 pr-3 text-right tabular-nums text-slate-300">
                         {formatPercent(g.weight_pct)}
+                      </td>
+                      <td className="py-2 pr-3 text-right tabular-nums text-slate-400">
+                        {formatMoney(g.market_value_brl)}
                       </td>
                       <td className="py-2 pr-3 text-right tabular-nums text-slate-300">
                         {g.volatility_annual_pct != null ? formatPercent(g.volatility_annual_pct) : '—'}
@@ -224,7 +236,7 @@ export default function RiskGroupsSection({
                 </tbody>
               </table>
               {coveragePct != null && (
-                <p className="mt-2 text-[11px] text-slate-500">
+                <p className="mt-2 text-xs text-slate-500">
                   Volatilidade e contribuição de risco cobrem {formatPercent(coveragePct)} do
                   patrimônio (parcela com série de preços; renda fixa privada e ativos sem
                   cotação entram só na alocação).
@@ -240,13 +252,15 @@ export default function RiskGroupsSection({
               tickers={groupLabels}
               valueAt={groupValueAt}
               emptyMessage="Grupos insuficientes para correlacionar."
+              labelWidth={GROUP_LABEL}
             />
             <HeatmapPanel
               title="10 maiores posições"
-              subtitle="Por valor de mercado, retornos diários (1A)."
+              subtitle="Por valor de mercado, retornos diários no período."
               tickers={topTickers}
               valueAt={assetValueAt}
               emptyMessage="Posições insuficientes para correlacionar."
+              labelWidth={TICKER_LABEL}
             />
           </div>
         </>

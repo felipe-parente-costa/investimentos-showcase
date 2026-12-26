@@ -1,7 +1,6 @@
 import { useEffect, useMemo, useState } from 'react'
 import {
   getCorrelation,
-  type CorrelationPeriod,
   type CorrelationResponse,
   type CorrelationSegment,
   type GroupCorrelation,
@@ -10,14 +9,7 @@ import {
 import CorrelationHeatmap from './CorrelationHeatmap'
 import CorrelationLegend from './CorrelationLegend'
 import type { HoveredCell } from '../lib/correlation'
-
-const PERIODS: CorrelationPeriod[] = ['3M', '6M', '1A', 'MAX']
-const PERIOD_LABELS: Record<CorrelationPeriod, string> = {
-  '3M': '3M',
-  '6M': '6M',
-  '1A': '1A',
-  MAX: 'Desde o início',
-}
+import type { Period } from '../lib/periods'
 
 const SEGMENTS: { value: CorrelationSegment; label: string }[] = [
   { value: '', label: 'Todos' },
@@ -40,7 +32,7 @@ function FilterChips({
   onClear: () => void
 }) {
   return (
-    <div className="rounded-xl border border-slate-800 bg-slate-950/40 p-4">
+    <div className="border-t border-slate-800 pt-4">
       <div className="mb-2 flex items-center justify-between">
         <p className="text-sm text-slate-300">
           Comparados <span className="text-xs text-slate-500">({selected.size} de {items.length})</span>
@@ -74,6 +66,7 @@ function FilterChips({
 interface Props {
   groupCorrelation: GroupCorrelation | null
   groupBy: RiskGroupBy
+  period: Period
 }
 
 // Two independently filterable heatmaps: individual assets (this component's
@@ -81,8 +74,7 @@ interface Props {
 // sub-setor groups (reusing the same data RiskGroupsSection's compact
 // top-10-vs-groups pair uses, just with full manual control here instead of
 // a fixed auto view).
-export default function CorrelationExplorer({ groupCorrelation, groupBy }: Props) {
-  const [period, setPeriod] = useState<CorrelationPeriod>('1A')
+export default function CorrelationExplorer({ groupCorrelation, groupBy, period }: Props) {
   const [segment, setSegment] = useState<CorrelationSegment>('')
   const [data, setData] = useState<CorrelationResponse | null>(null)
   const [error, setError] = useState(false)
@@ -185,8 +177,8 @@ export default function CorrelationExplorer({ groupCorrelation, groupBy }: Props
           <div>
             <p className="text-section">Correlação entre ativos</p>
             <p className="text-xs text-slate-500">
-              Coeficiente de Pearson entre os retornos diários dos ativos da carteira. Verde =
-              movem juntos, vermelho = movem em sentido oposto.
+              Coeficiente de Pearson entre os retornos diários dos ativos da carteira. Azul =
+              movem juntos, laranja = movem em sentido oposto.
             </p>
           </div>
           <div className="flex flex-wrap items-center gap-3">
@@ -206,29 +198,13 @@ export default function CorrelationExplorer({ groupCorrelation, groupBy }: Props
                 </button>
               ))}
             </div>
-            <div className="flex gap-1">
-              {PERIODS.map((option) => (
-                <button
-                  key={option}
-                  type="button"
-                  onClick={() => setPeriod(option)}
-                  className={`rounded-md px-2 py-1 text-xs ${
-                    period === option
-                      ? 'bg-slate-700 text-slate-100'
-                      : 'text-slate-400 hover:bg-slate-800'
-                  }`}
-                >
-                  {PERIOD_LABELS[option]}
-                </button>
-              ))}
-            </div>
           </div>
         </div>
 
         <CorrelationLegend hovered={assetHovered} />
 
         {error && (
-          <div className="rounded-xl border border-red-900 bg-red-950/40 p-4 text-sm text-red-300">
+          <div className="rounded-xl border border-red-900 bg-alarm p-4 text-sm text-red-300">
             Não foi possível carregar a correlação.
           </div>
         )}
@@ -260,7 +236,7 @@ export default function CorrelationExplorer({ groupCorrelation, groupBy }: Props
           </>
         )}
         {data && data.warnings.length > 0 && (
-          <details className="rounded-xl border border-amber-900/60 bg-amber-950/20 p-4 text-xs text-amber-300">
+          <details className="rounded-xl border border-amber-900/60 bg-notice p-4 text-xs text-amber-300">
             <summary className="cursor-pointer font-medium">
               {data.warnings.length} ativo(s) fora da matriz
             </summary>
@@ -279,8 +255,9 @@ export default function CorrelationExplorer({ groupCorrelation, groupBy }: Props
             Correlação entre {groupBy === 'sector' ? 'setores' : 'sub-setores'}
           </p>
           <p className="text-xs text-slate-500">
-            Mesma cesta ponderada por valor do card "Risco por {groupBy === 'sector' ? 'setor' : 'sub-setor'}"
-            acima, com seleção manual — troque para sub-setor no card acima para ver essa granularidade aqui também.
+            Cada grupo é a cesta dos ativos dele, ponderada por valor, como em "Risco por{' '}
+            {groupBy === 'sector' ? 'setor' : 'sub-setor'}" na aba Concentração. Trocar entre setor e
+            sub-setor lá muda aqui também.
           </p>
         </div>
 

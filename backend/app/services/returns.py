@@ -12,7 +12,7 @@ its return reflects only realized cash events; a warning is emitted.
 """
 
 from dataclasses import dataclass, field
-from datetime import date, timedelta
+from datetime import date
 from decimal import Decimal
 from typing import Callable
 
@@ -28,13 +28,12 @@ from app.services.history import (
     load_market_data,
     load_usd_market_data,
 )
+from app.services.periods import normalize_period, window_start as period_window_start
 from app.services.tesouro import parse_bond_ticker
 from app.services.usd import to_usd_transactions
 
 ZERO = Decimal("0")
 HUNDRED = Decimal("100")
-
-PERIODS = ("1M", "3M", "6M", "YTD", "1A", "MAX")
 
 
 @dataclass
@@ -76,10 +75,9 @@ PERIOD_GRANULARITY: dict[str, Granularity] = {
     "6M": "weekly",
     "YTD": "weekly",
     "1A": "weekly",
+    "2A": "weekly",
     "MAX": "monthly",
 }
-
-PERIOD_DAYS = {"1M": 30, "3M": 91, "6M": 182, "1A": 365}
 
 
 @dataclass
@@ -111,9 +109,7 @@ def build_returns(
     period: str = "MAX",
     currency: str = "BRL",
 ) -> ReturnsResult:
-    period = period.upper()
-    if period not in PERIODS:
-        period = "MAX"
+    period = normalize_period(period, "MAX")
     currency = currency.upper()
 
     transactions = db.execute(select(Transaction)).scalars().all()
@@ -127,8 +123,8 @@ def build_returns(
     if not data.days:
         return ReturnsResult(period=period, start=None, warnings=list(data.warnings))
     days = data.days
-    window_start = _window_start_index(period, days)
-    granularity = PERIOD_GRANULARITY[period]
+    window_start = window_start_index(period, days)
+    granularity = _granularity(period, days[window_start], days[-1])
 
     result = ReturnsResult(
         period=period, start=days[window_start], warnings=list(data.warnings)
@@ -176,14 +172,19 @@ def build_returns(
     return result
 
 
-def _window_start_index(period: str, days: list[date]) -> int:
-    if period == "MAX":
-        return 0
-    today = days[-1]
-    if period == "YTD":
-        cutoff = date(today.year, 1, 1)
-    else:
-        cutoff = today - timedelta(days=PERIOD_DAYS[period])
+def _granularity(period: str, start: date, end: date) -> Granularity:
+    """Fixed per code; a window from a chosen date gets the one a code of
+    about the same length would."""
+    if period in PERIOD_GRANULARITY:
+        return PERIOD_GRANULARITY[period]
+    span = (end - start).days
+    if span <= 100:
+        return "daily"
+    return "weekly" if span <= 800 else "monthly"
+
+
+def window_start_index(period: str, days: list[date]) -> int:
+    cutoff = period_window_start(period, days[-1])
     for index, day in enumerate(days):
         if day >= cutoff:
             return index

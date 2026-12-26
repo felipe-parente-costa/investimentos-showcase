@@ -139,12 +139,12 @@ def fetch_index(key: str, label: str, symbol: str, unit: str) -> Indicator:
 
 def fetch_treasury_3m() -> Indicator:
     # ^IRX is the 13-week T-bill annualised yield (%); same fetch the CAPM uses.
-    return fetch_index("treasury_3m", "3M Treasury", "^IRX", "%")
+    return fetch_index("treasury_3m", "Treasury 3 meses", "^IRX", "%")
 
 
 def fetch_treasury_10y() -> Indicator:
     # ^TNX is the 10-year Treasury note yield (%).
-    return fetch_index("treasury_10y", "10Y Treasury", "^TNX", "%")
+    return fetch_index("treasury_10y", "Treasury 10 anos", "^TNX", "%")
 
 
 def fetch_ibov() -> Indicator:
@@ -323,13 +323,13 @@ def build_market_indicators(refresh: bool = False) -> MarketOut:
         treasury_3m=_safe(
             "treasury_3m",
             fetch_treasury_3m,
-            lambda: Indicator(key="treasury_3m", label="3M Treasury", unit="%", source="yfinance", stale=True),
+            lambda: Indicator(key="treasury_3m", label="Treasury 3 meses", unit="%", source="yfinance", stale=True),
             warnings,
         ),
         treasury_10y=_safe(
             "treasury_10y",
             fetch_treasury_10y,
-            lambda: Indicator(key="treasury_10y", label="10Y Treasury", unit="%", source="yfinance", stale=True),
+            lambda: Indicator(key="treasury_10y", label="Treasury 10 anos", unit="%", source="yfinance", stale=True),
             warnings,
         ),
         fetched_at=now,

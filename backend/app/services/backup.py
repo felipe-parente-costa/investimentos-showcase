@@ -6,13 +6,19 @@ consistent even if the app is mid-write. Backups are named
 chronological order, so rotation just keeps the newest N filenames.
 Only exact `portfolio-YYYY-MM-DD.db` names belong to the rotation: manual
 snapshots like `portfolio-pre-reimport-....db` share the prefix but must
-neither be deleted nor take one of the N slots.
+neither be deleted by it nor take one of the N slots.
+
+Manual snapshots have their own rule, by age: each daily backup deletes
+the ones older than `backup_manual_keep_days` (60). They exist to undo a
+change while it is fresh; months later the daily rotation and the mirror
+cover that, and 75 of them had piled up to 1.75 GB. Only *.db files
+directly in the local backup dir; the mirror holds daily backups only.
 """
 
 import re
 import shutil
 import sqlite3
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from zoneinfo import ZoneInfo
@@ -37,6 +43,7 @@ class BackupResult:
     deleted: list[str]
     mirror_path: Path | None = None
     mirror_error: str | None = None
+    manual_deleted: list[str] = field(default_factory=list)
 
 
 def sqlite_path() -> Path:
@@ -69,6 +76,7 @@ def create_backup(
         size_bytes=dest.stat().st_size,
         total_backups=len(_list_backups(backup_dir)),
         deleted=deleted,
+        manual_deleted=expire_manual_backups(backup_dir),
     )
     mirror_dir = mirror_dir or configured_mirror_dir()
     if mirror_dir is not None:
@@ -101,15 +109,30 @@ def backup_exists_for(day: date | None = None, backup_dir: Path | None = None) -
 
 
 def _sqlite_snapshot(src: Path, dest: Path) -> None:
-    source = sqlite3.connect(str(src))
+    """Copy into a temporary file, check it, and only then take the name of
+    the day's backup: an interrupted copy (the machine going to sleep half
+    way) must not replace a good file with a truncated one."""
+    partial = dest.with_name(dest.name + ".partial")
+    partial.unlink(missing_ok=True)
     try:
-        target = sqlite3.connect(str(dest))
+        source = sqlite3.connect(str(src))
         try:
-            source.backup(target)
+            target = sqlite3.connect(str(partial))
+            try:
+                source.backup(target)
+                # The copy inherits the source's write-ahead mode; a backup
+                # must be a single self-contained file.
+                target.execute("PRAGMA journal_mode=DELETE").close()
+                verdict = target.execute("PRAGMA quick_check").fetchone()[0]
+            finally:
+                target.close()
         finally:
-            target.close()
+            source.close()
+        if verdict != "ok":
+            raise BackupError(f"A cópia de segurança saiu corrompida: {verdict}")
+        partial.replace(dest)
     finally:
-        source.close()
+        partial.unlink(missing_ok=True)
 
 
 def _list_backups(backup_dir: Path) -> list[Path]:
@@ -127,6 +150,27 @@ def _rotate(backup_dir: Path, keep: int) -> list[str]:
     for old in stale:
         old.unlink()
         deleted.append(old.name)
+    return deleted
+
+
+def expire_manual_backups(
+    backup_dir: Path,
+    keep_days: int | None = None,
+    now: datetime | None = None,
+) -> list[str]:
+    """Delete manual snapshots (any *.db directly in `backup_dir` that is
+    not a daily backup) last modified more than `keep_days` ago."""
+    keep_days = settings.backup_manual_keep_days if keep_days is None else keep_days
+    if keep_days <= 0 or not backup_dir.is_dir():
+        return []
+    cutoff = (now or datetime.now(timezone.utc)) - timedelta(days=keep_days)
+    deleted: list[str] = []
+    for path in sorted(backup_dir.glob("*.db")):
+        if not path.is_file() or _DAILY_NAME.fullmatch(path.name):
+            continue
+        if datetime.fromtimestamp(path.stat().st_mtime, tz=timezone.utc) < cutoff:
+            path.unlink()
+            deleted.append(path.name)
     return deleted
 
 

@@ -1,6 +1,4 @@
-import { STATIC_DEMO } from '../api/staticDemo'
-import TickerLink from '../components/TickerLink'
-import { useCallback, useEffect, useState } from 'react'
+import { useEffect, useState } from 'react'
 import {
   CartesianGrid,
   Line,
@@ -11,22 +9,24 @@ import {
   YAxis,
 } from 'recharts'
 import {
-  generateMonthlyReport,
   getMonthlyReport,
   getMonthlyReports,
   type SnapshotDetail,
   type SnapshotSummary,
 } from '../api/client'
-import AllocationDonut, { type DonutSlice } from '../components/AllocationDonut'
-import AnnualReports from '../components/AnnualReports'
+import AllocationBars, { type Slice } from '../components/AllocationBars'
+import { SkeletonChart, SkeletonRows } from '../components/Skeleton'
+import SnapshotPositions from '../components/SnapshotPositions'
 import {
-  ASSET_CLASS_LABELS,
   formatMoney,
-  formatQuantity,
   formatSignedPercent,
   prettifyInstitution,
+  moneyTick,
+  minus,
 } from '../lib/format'
-import { classColor, CURRENCY_COLORS, SECTION_COLORS } from '../lib/colors'
+import { classColor, SECTION_COLORS } from '../lib/colors'
+import { classLabel, sliceBy } from '../lib/slices'
+import { WEB_COPY } from '../lib/webCopy'
 
 const monthFormatter = new Intl.DateTimeFormat('pt-BR', {
   month: 'short',
@@ -67,7 +67,7 @@ function niceScale(values: number[]): { domain: [number, number]; ticks: number[
   let step = Math.max(1000, 10 ** Math.floor(Math.log10(span)) / 2)
   const lo = () => Math.max(0, Math.floor((min - step / 2) / step) * step)
   const hi = () => Math.ceil((max + step / 2) / step) * step
-  while ((hi() - lo()) / step > 8) step *= 2
+  while ((hi() - lo()) / step > 5) step *= 2
   const ticks: number[] = []
   for (let tick = lo(); tick <= hi(); tick += step) ticks.push(tick)
   return { domain: [lo(), hi()], ticks }
@@ -89,105 +89,54 @@ function narrative(detail: SnapshotDetail, items: SnapshotSummary[]): string {
   const deltaBrl = Number(detail.total_brl) - Number(previous.total_brl)
   const direction = deltaBrl > 0 ? 'subiu' : deltaBrl < 0 ? 'caiu' : 'ficou estável'
   const deltaText =
-    deltaBrl === 0 ? '' : ` ${formatMoney(String(Math.abs(deltaBrl)))} (${pct(detail.month_return_pct)})`
-  const income = Number(detail.income_month_brl)
+    deltaBrl === 0 ? '' : ` ${formatMoney(String(Math.abs(deltaBrl)))}`
+  // A rentabilidade fica em frase própria: ela desconta aportes e retiradas,
+  // então não é o percentual da variação em reais. E os proventos caem na
+  // conta da corretora, que não entra no patrimônio.
+  const returnClause =
+    detail.month_return_pct != null
+      ? ` Rentabilidade do mês, sem contar aportes: ${pct(detail.month_return_pct)}.`
+      : ''
   const incomeClause =
-    income > 0 ? `, incluindo ${formatMoney(detail.income_month_brl)} em dividendos` : ''
+    Number(detail.income_month_brl) > 0
+      ? ` Proventos recebidos: ${formatMoney(detail.income_month_brl)}.`
+      : ''
 
-  return `${capitalized}: patrimônio ${direction}${deltaText} em relação a ${monthLabel(previous.year_month)}${incomeClause}.`
+  return `${capitalized}: patrimônio ${direction}${deltaText} em relação a ${monthLabel(previous.year_month)}.${returnClause}${incomeClause}`
 }
 
 function dictToSlices(
   dict: Record<string, string>,
   label: (key: string) => string,
-  color?: (key: string) => string | undefined,
-): DonutSlice[] {
+): Slice[] {
   return Object.entries(dict).map(([key, value]) => ({
     label: label(key),
     value: Number(value),
-    color: color?.(key),
   }))
 }
 
-// Os anos passados se leem inteiros (relatório anual, calculado na hora);
-// os meses recentes continuam como fotos congeladas de fim de mês. A aba
-// escolhida é lembrada neste navegador.
-type ReportView = 'anual' | 'mensal'
-const VIEW_KEY = 'lastro-relatorios-aba'
-
-function storedView(): ReportView {
-  try {
-    return window.localStorage.getItem(VIEW_KEY) === 'mensal' ? 'mensal' : 'anual'
-  } catch {
-    return 'anual'
-  }
-}
-
+// Uma foto por mês. Os meses encerrados são guardados; o mês corrente é
+// calculado na hora, com os preços de hoje.
 export default function Relatorios() {
-  const [view, setViewState] = useState<ReportView>(storedView)
-
-  function setView(next: ReportView) {
-    setViewState(next)
-    try {
-      window.localStorage.setItem(VIEW_KEY, next)
-    } catch {
-      // sem armazenamento: a aba só não é lembrada
-    }
-  }
-
-  return (
-    <main className="mx-auto max-w-6xl space-y-6 p-4 sm:p-6">
-      <div>
-        <h2 className="font-display text-lg font-semibold">Relatórios</h2>
-        <div role="tablist" className="mt-3 flex gap-x-1 border-b border-slate-800">
-          {(
-            [
-              ['anual', 'Por ano'],
-              ['mensal', 'Por mês'],
-            ] as [ReportView, string][]
-          ).map(([value, label]) => (
-            <button
-              key={value}
-              type="button"
-              role="tab"
-              aria-selected={view === value}
-              onClick={() => setView(value)}
-              className={`-mb-px border-b-2 px-3 py-2 text-sm transition-colors ${
-                view === value
-                  ? 'border-sky-500 text-slate-100'
-                  : 'border-transparent text-slate-400 hover:text-slate-200'
-              }`}
-            >
-              {label}
-            </button>
-          ))}
-        </div>
-      </div>
-      {view === 'anual' ? <AnnualReports /> : <MonthlyReports />}
-    </main>
-  )
-}
-
-function MonthlyReports() {
-  const [items, setItems] = useState<SnapshotSummary[]>([])
+  const [list, setList] = useState<SnapshotSummary[] | null>(null)
+  const items = list ?? []
   const [selected, setSelected] = useState<string | null>(null)
   const [detail, setDetail] = useState<SnapshotDetail | null>(null)
-  const [generating, setGenerating] = useState(false)
   const [error, setError] = useState<string | null>(null)
 
-  const loadList = useCallback(() => {
-    return getMonthlyReports()
-      .then((data) => {
-        setItems(data.items)
-        setSelected((current) => current ?? data.items.at(-1)?.year_month ?? null)
-        setError(null)
-      })
-      .catch(() => setError('Não foi possível carregar os relatórios.'))
-  }, [])
-
   useEffect(() => {
-    loadList()
-  }, [loadList])
+    let cancelled = false
+    getMonthlyReports()
+      .then((data) => {
+        if (cancelled) return
+        setList(data.items)
+        setSelected((current) => current ?? data.items.at(-1)?.year_month ?? null)
+      })
+      .catch(() => !cancelled && setError('Não foi possível carregar os relatórios.'))
+    return () => {
+      cancelled = true
+    }
+  }, [])
 
   useEffect(() => {
     if (!selected) return
@@ -200,21 +149,6 @@ function MonthlyReports() {
     }
   }, [selected])
 
-  async function generate() {
-    setGenerating(true)
-    setError(null)
-    try {
-      const created = await generateMonthlyReport()
-      await loadList()
-      setSelected(created.year_month)
-      setDetail(created)
-    } catch (exc) {
-      setError(exc instanceof Error ? exc.message : 'Erro ao gerar o relatório.')
-    } finally {
-      setGenerating(false)
-    }
-  }
-
   const evolution = items.map((s) => ({
     month: s.year_month,
     total: Number(s.total_brl),
@@ -222,36 +156,35 @@ function MonthlyReports() {
   const evolutionScale = niceScale(evolution.map((e) => e.total))
 
   return (
-    <div className="space-y-6">
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div>
-          <p className="text-section">Fotos de fim de mês</p>
-          <p className="mt-1 text-sm text-slate-400">
-            Snapshots congelados da carteira no fim de cada mês.
-          </p>
-        </div>
-        {/* Generating a snapshot writes: off in the frozen showcase. */}
-        {!STATIC_DEMO && (
-          <button
-            type="button"
-            onClick={generate}
-            disabled={generating}
-            className="rounded-lg bg-sky-600 px-4 py-1.5 text-sm font-medium text-inkbrass hover:bg-sky-500 disabled:opacity-50"
-          >
-            {generating ? 'Gerando…' : 'Gerar relatório do mês atual'}
-          </button>
-        )}
+    <main className="mx-auto max-w-6xl space-y-6 p-4 sm:p-6">
+      <div>
+        <h2 className="font-display text-xl font-semibold">Relatórios</h2>
+        <p className="mt-1 text-sm text-slate-400">
+          A carteira no fim de cada mês; o mês corrente vai até hoje. O ano a ano está em{' '}
+          <a href="#/desempenho?aba=anos" className="text-sky-400 hover:underline">
+            Desempenho
+          </a>
+          .
+        </p>
       </div>
 
       {error && (
-        <div className="rounded-xl border border-red-900 bg-red-950/40 p-4 text-sm text-red-300">
+        <div className="rounded-xl border border-red-900 bg-alarm p-4 text-sm text-red-300">
           {error}
         </div>
       )}
 
-      {items.length === 0 && !error && (
+      {list === null && !error && (
+        <>
+          <div className="h-56 rounded-xl border border-slate-800 bg-slate-900 p-6">
+            <SkeletonChart />
+          </div>
+          <SkeletonRows />
+        </>
+      )}
+      {list?.length === 0 && (
         <p className="text-sm text-slate-400">
-          Nenhum relatório ainda. Gere o snapshot do mês atual para começar.
+          Nenhum relatório ainda: importe suas transações para começar.
         </p>
       )}
 
@@ -273,7 +206,7 @@ function MonthlyReports() {
                   <YAxis
                     domain={evolutionScale.domain}
                     ticks={evolutionScale.ticks}
-                    tickFormatter={(v: number) => compactBRL.format(v)}
+                    tickFormatter={moneyTick((v) => minus(compactBRL.format(v)))}
                     tick={{ fill: 'var(--color-slate-500)', fontSize: 12 }}
                     axisLine={false}
                     tickLine={false}
@@ -304,7 +237,8 @@ function MonthlyReports() {
           </div>
 
           <div className="flex gap-2 overflow-x-auto pb-1">
-            {items.map((s) => (
+            {/* O mais recente primeiro: é o que abre escolhido. */}
+            {[...items].reverse().map((s) => (
               <button
                 key={s.year_month}
                 type="button"
@@ -322,12 +256,13 @@ function MonthlyReports() {
         </>
       )}
 
+      {items.length > 0 && !detail && !error && <SkeletonRows />}
       {detail && (
         <div className="space-y-6">
           <p className="text-sm text-slate-300">{narrative(detail, items)}</p>
 
           <div className="grid grid-cols-2 gap-4 lg:grid-cols-4">
-            <SummaryStat label="Patrimônio (fim do mês)" value={formatMoney(detail.total_brl)} />
+            <SummaryStat label="Patrimônio" value={formatMoney(detail.total_brl)} />
             <SummaryStat
               label="Rentabilidade do mês"
               value={pct(detail.month_return_pct)}
@@ -339,108 +274,59 @@ function MonthlyReports() {
               color={pctColor(detail.cumulative_return_pct)}
             />
             <SummaryStat
-              label="Dividendos do mês"
+              label="Proventos do mês"
               value={formatMoney(detail.income_month_brl)}
               color="text-green-400"
             />
           </div>
 
           {detail.last_recomputed_at && (
-            <p className="text-xs text-gray-500">
+            <p className="text-xs text-slate-500">
               Recalculado em{' '}
               {new Date(
                 detail.last_recomputed_at.endsWith('Z')
                   ? detail.last_recomputed_at
                   : detail.last_recomputed_at + 'Z',
               ).toLocaleString('pt-BR', { timeZone: 'America/Sao_Paulo' })}
-              {detail.recompute_reason ? ` — ${detail.recompute_reason}` : ''}
+              {detail.recompute_reason ? ` · ${detail.recompute_reason}` : ''}
             </p>
           )}
 
-          <div className="grid gap-6 lg:grid-cols-3">
-            <AllocationDonut
-              title="Por classe"
-              slices={dictToSlices(
-                detail.allocation_class,
-                (k) => ASSET_CLASS_LABELS[k as keyof typeof ASSET_CLASS_LABELS] ?? k,
-                (k) => classColor(k),
-              )}
-            />
-            <AllocationDonut
-              title="Por moeda"
-              slices={dictToSlices(
-                detail.allocation_currency,
-                (k) => k,
-                (k) => CURRENCY_COLORS[k],
-              )}
-            />
-            <AllocationDonut
-              title="Por corretora"
-              slices={dictToSlices(detail.allocation_broker, (k) =>
-                k === 'Sem corretora' ? k : prettifyInstitution(k),
-              )}
-            />
-          </div>
+          <AllocationBars
+            views={[
+              {
+                key: 'class',
+                label: 'Classe',
+                slices: sliceBy(detail.positions, classLabel, (p) =>
+                  classColor(p.asset_class, p.market),
+                ),
+              },
+              {
+                key: 'currency',
+                label: 'Moeda',
+                slices: dictToSlices(detail.allocation_currency, (k) => k),
+              },
+              ...(WEB_COPY
+                ? []
+                : [
+                    {
+                      key: 'broker',
+                      label: 'Corretora',
+                      slices: dictToSlices(detail.allocation_broker, (k) =>
+                        k === 'Sem corretora' ? k : prettifyInstitution(k),
+                      ),
+                    },
+                  ]),
+            ]}
+          />
 
-          <div className="overflow-x-auto rounded-xl border border-slate-800 bg-slate-900">
-            <table className="w-full text-sm">
-              <thead>
-                <tr className="border-b border-slate-800 text-left text-xs uppercase tracking-wide text-slate-400">
-                  <th className="px-4 py-3">Ativo</th>
-                  <th className="px-4 py-3">Classe</th>
-                  <th className="px-4 py-3">Corretora</th>
-                  <th className="px-4 py-3 text-right">Quantidade</th>
-                  <th className="px-4 py-3 text-right">Preço médio</th>
-                  <th className="px-4 py-3 text-right">Valor (R$)</th>
-                  <th className="px-4 py-3 text-right">P&L (R$)</th>
-                </tr>
-              </thead>
-              <tbody>
-                {detail.positions.map((p) => {
-                  const pnl = p.unrealized_pnl_brl != null ? Number(p.unrealized_pnl_brl) : null
-                  return (
-                    <tr
-                      key={`${p.ticker}-${p.custody ?? ''}`}
-                      className="border-b border-slate-800/60 last:border-b-0"
-                    >
-                      <td className="px-4 py-2">
-                        <TickerLink ticker={p.ticker} />
-                      </td>
-                      <td className="px-4 py-2 text-slate-300">
-                        {ASSET_CLASS_LABELS[p.asset_class] ?? p.asset_class}
-                      </td>
-                      <td className="px-4 py-2 text-slate-300">
-                        {prettifyInstitution(p.institution)}
-                      </td>
-                      <td className="px-4 py-2 text-right tabular-nums">
-                        {formatQuantity(p.quantity)}
-                      </td>
-                      <td className="px-4 py-2 text-right tabular-nums">
-                        {formatMoney(p.average_price, p.currency)}
-                      </td>
-                      <td className="px-4 py-2 text-right tabular-nums">
-                        {formatMoney(p.market_value_brl)}
-                      </td>
-                      <td
-                        className={`px-4 py-2 text-right tabular-nums ${
-                          pnl == null
-                            ? 'text-slate-400'
-                            : pnl >= 0
-                              ? 'text-green-400'
-                              : 'text-red-400'
-                        }`}
-                      >
-                        {pnl == null ? '—' : formatMoney(p.unrealized_pnl_brl)}
-                      </td>
-                    </tr>
-                  )
-                })}
-              </tbody>
-            </table>
-          </div>
+          <SnapshotPositions
+            title={detail.year_month === items.at(-1)?.year_month ? 'Posições hoje' : 'Posições no fim do mês'}
+            positions={detail.positions}
+          />
         </div>
       )}
-    </div>
+    </main>
   )
 }
 
@@ -454,9 +340,9 @@ function SummaryStat({
   color?: string
 }) {
   return (
-    <div className="rounded-xl border border-slate-800 bg-slate-900 p-5">
+    <div className="rounded-xl border border-slate-800 bg-slate-900 p-4 sm:p-5">
       <p className="text-xs text-slate-400">{label}</p>
-      <p className={`mt-1 text-2xl font-semibold tabular-nums ${color}`}>{value}</p>
+      <p className={`mt-1 text-lg sm:text-2xl font-semibold tabular-nums ${color}`}>{value}</p>
     </div>
   )
 }

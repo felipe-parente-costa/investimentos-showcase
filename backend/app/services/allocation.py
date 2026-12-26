@@ -40,6 +40,9 @@ RATIO = Decimal("0.000001")
 # Targets are typed as percentages with up to two decimals; their sum is
 # checked against 100% with room for that rounding only.
 SUM_TOLERANCE = Decimal("0.0001")
+# How far the whole portfolio may sit from the targets before it asks for
+# attention (the user's choice, 2026-12-25; Betterment's default is the same).
+DRIFT_TOLERANCE = Decimal("0.03")
 
 BUCKETS = ("br_stocks", "fii", "rf", "us", "crypto")
 BUCKET_LABELS = {
@@ -109,6 +112,10 @@ class AllocationResult:
     contribution_brl: Decimal
     has_targets: bool
     targets_updated_at: datetime | None
+    # Half the sum of the absolute deviations: the share of the patrimony
+    # sitting in the wrong bucket. None without targets.
+    drift_pct: Decimal | None = None
+    drift_tolerance_pct: Decimal = DRIFT_TOLERANCE
     buckets: list[BucketAllocation] = field(default_factory=list)
     warnings: list[str] = field(default_factory=list)
 
@@ -311,11 +318,13 @@ def build_allocation(
                 ),
             )
         )
+    deviations = [b.deviation_pct for b in buckets if b.deviation_pct is not None]
     return AllocationResult(
         total_brl=total.quantize(CENTS, rounding=ROUND_HALF_UP),
         contribution_brl=contribution,
         has_targets=bool(targets),
         targets_updated_at=updated,
+        drift_pct=_ratio(sum(map(abs, deviations), ZERO) / 2) if deviations else None,
         buckets=buckets,
         warnings=list(warnings or []),
     )

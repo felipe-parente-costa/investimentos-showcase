@@ -23,13 +23,13 @@
   or the whole window) just leaves the COTAHIST close serving as before.
   Skipped on B3 holidays (services/b3_calendar.py), where brapi would only
   repeat the previous session's close.
-- reconcile_monthly_snapshots: daily and at startup (replaces the old
+- reconcile_monthly_snapshots: twice a day and at startup (replaces the old
   day-1 cron, which lost its only firing chance on 2026-07-01). Creates
   the previous month's snapshot when missing and regenerates any COMPLETED
   month whose stored numbers went stale (a close row dated inside its
   window, or a transaction dated up to its month end, landed after the
-  snapshot was computed). The current month is excluded dynamically — its
-  partial photo belongs to the manual button. Every regeneration records
+  snapshot was computed). The running month is not stored at all: the
+  reports endpoint computes it on request. Every regeneration records
   last_recomputed_at + recompute_reason.
 - refresh_announced_dividends: once a day (07:00 BRT) and at startup. Reads
   B3's public supplement for every issuer held now or until recently and
@@ -45,6 +45,9 @@
   state into observations (price rules, allocation drift, dividends,
   operational problems) and creates an alert for each that just started
   (services/alerts.py) — the pop-ups the screens show.
+- prune_intraday_quotes: once a day (03:45 BRT) and at startup. Deletes the 5-minute
+  spot snapshots except the newest per ticker — the one the price on
+  screen reads; every dated number reads the official closes, which stay.
 - daily_backup: once a day, copies the SQLite database into backups/ and
   rotates to the most recent backups.
 - startup_backup: once at startup, the same backup only if today's file is
@@ -60,6 +63,7 @@ from apscheduler.events import EVENT_JOB_ERROR, EVENT_JOB_EXECUTED, EVENT_JOB_SU
 from apscheduler.schedulers.background import BackgroundScheduler
 from sqlalchemy import func, select
 
+from app.core.config import settings
 from app.core.db import SessionLocal
 from app.models.enums import AssetClass, Market, Source
 from app.models.quote import Quote
@@ -86,10 +90,12 @@ from app.services.quotes import (
     fetch_brapi,
     get_crypto_usd_quote,
     get_quote,
+    prune_intraday_snapshots,
 )
 from app.models.monthly_snapshot import MonthlySnapshot
 from app.services.reports import (
     generate_monthly_snapshot,
+    ledger_fingerprint,
     month_bounds,
     previous_month,
 )
@@ -120,6 +126,7 @@ def refresh_quotes() -> None:
         computed = compute_positions(transactions)
         fresh = 0
         served_stale = 0
+        failed: list[str] = []
         needs_fx = False
         crypto_usd_warmed: set[str] = set()
         for position in computed.positions.values():
@@ -129,30 +136,38 @@ def refresh_quotes() -> None:
                 continue  # covered once/day by refresh_br_quotes_daily (COTAHIST)
             if position.currency != "BRL":
                 needs_fx = True
-            quote = get_quote(
-                db, position.ticker, position.market, position.asset_class, live=True
-            )
-            if (
-                quote is not None
-                and not quote.stale
-                and position.asset_class is AssetClass.fixed_income
-            ):
-                # The PU just read is that date's official close: land it
-                # (and any day missed before it) where the engine reads.
-                store_treasury_closes(db, position.ticker, quote.quote_date)
-            if quote is not None:
-                if quote.stale:
-                    served_stale += 1
-                else:
-                    fresh += 1
-                if quote.currency != "BRL":
-                    needs_fx = True
-            # The USD view of the Cripto section reads the {ticker}USDT cache
-            # with live=False; this job is what keeps it warm. Positions are
-            # keyed (ticker, custody) — hot/cold BTC share one USDT quote.
-            if position.market is Market.crypto and position.ticker not in crypto_usd_warmed:
-                crypto_usd_warmed.add(position.ticker)
-                get_crypto_usd_quote(db, position.ticker, live=True)
+            # One ticker's failure (a write that lost the race for the
+            # database, a source answering nonsense) must not cost the other
+            # twenty their price for the next five minutes.
+            try:
+                quote = get_quote(
+                    db, position.ticker, position.market, position.asset_class, live=True
+                )
+                if (
+                    quote is not None
+                    and not quote.stale
+                    and position.asset_class is AssetClass.fixed_income
+                ):
+                    # The PU just read is that date's official close: land it
+                    # (and any day missed before it) where the engine reads.
+                    store_treasury_closes(db, position.ticker, quote.quote_date)
+                if quote is not None:
+                    if quote.stale:
+                        served_stale += 1
+                    else:
+                        fresh += 1
+                    if quote.currency != "BRL":
+                        needs_fx = True
+                # The USD view of the Cripto section reads the {ticker}USDT cache
+                # with live=False; this job is what keeps it warm. Positions are
+                # keyed (ticker, custody) — hot/cold BTC share one USDT quote.
+                if position.market is Market.crypto and position.ticker not in crypto_usd_warmed:
+                    crypto_usd_warmed.add(position.ticker)
+                    get_crypto_usd_quote(db, position.ticker, live=True)
+            except Exception:
+                db.rollback()
+                failed.append(position.ticker)
+                logger.exception("%s: quote refresh failed; the others go on", position.ticker)
         if needs_fx:
             get_usd_brl(db, datetime.now(timezone.utc).date())
         # "fresh" = current price, whether from a live fetch that just ran or
@@ -161,9 +176,10 @@ def refresh_quotes() -> None:
         # activity. "stale" = the fetch failed and an old cache row served.
         logger.info(
             "Quote refresh done: %d tickers fresh (fetched or cache hit), "
-            "%d served from stale cache after fetch failure",
+            "%d served from stale cache after fetch failure%s",
             fresh,
             served_stale,
+            f", {len(failed)} failed: {', '.join(failed)}" if failed else "",
         )
 
 
@@ -283,7 +299,7 @@ def refresh_br_stock_quotes_afternoon() -> None:
                 "brapi afternoon window: %d open BR stocks exceed the budgeted "
                 "%d (~%d calls/month at ~22 sessions, against the 1,000/month "
                 "hard limit shared with fetch_ibov) — still pricing all of "
-                "them; review the brapi budget in BACKLOG.md",
+                "them; review the brapi budget",
                 len(tickers), BR_AFTERNOON_TICKER_BUDGET, len(tickers) * 22,
             )
         priced = 0
@@ -330,9 +346,11 @@ def reconcile_monthly_snapshots() -> None:
     2. Regenerate any COMPLETED month whose stored numbers are stale:
        a kind='close' row with date <= as_of, or a transaction dated up to
        the month end, landed AFTER the snapshot was computed — or the
-       photo was taken before the month ended (the manual button on the
-       19th, never moved: a month once read its 19th as "end of month",
-       about 5% away from the value on its last day). A completed month is
+       month's ledger fingerprint no longer matches (a manual row was
+       edited, re-dated or deleted, which leaves no newer row behind) —
+       or the photo was taken before the month ended (a button that no
+       longer exists, pressed on the 19th: that day's value stood as "end
+       of month", about 5% away from the last day). A completed month is
        always regenerated AS OF ITS LAST DAY. This covers
        late imports (observed: +6d and +13d after June closed), manual
        corrections via the transactions API (the M2 case), price
@@ -342,8 +360,8 @@ def reconcile_monthly_snapshots() -> None:
        writer, which runs inside snapshot generation itself).
 
     The current month is excluded DYNAMICALLY (compared against today's
-    São Paulo date, never a constant): its partial photo belongs to the
-    manual button, and routine same-month closes would re-flag it daily.
+    São Paulo date, never a constant): the reports endpoint computes it on
+    request (api/reports.py), so nothing of it needs to be stored.
     Every regeneration records last_recomputed_at + recompute_reason."""
     today_sp = datetime.now(timezone.utc).astimezone(SAO_PAULO).date()
     current_ym = f"{today_sp.year:04d}-{today_sp.month:02d}"
@@ -367,6 +385,7 @@ def reconcile_monthly_snapshots() -> None:
             .where(MonthlySnapshot.year_month != current_ym)
             .order_by(MonthlySnapshot.year_month)
         ).scalars().all()
+        transactions = db.execute(select(Transaction)).scalars().all()
         for row in rows:
             month_end = month_bounds(row.as_of_date)[1]
             close_stale = db.execute(
@@ -383,7 +402,13 @@ def reconcile_monthly_snapshots() -> None:
                 ).limit(1)
             ).first() is not None
             early = row.as_of_date < month_end
-            if not (close_stale or tx_stale or early):
+            # Edited, re-dated or deleted: nothing newer than the photo is
+            # left behind for the two checks above to see.
+            tx_changed = (
+                not tx_stale
+                and row.ledger_hash != ledger_fingerprint(transactions, month_end)
+            )
+            if not (close_stale or tx_stale or tx_changed or early):
                 continue
             # Specific reason, not a generic "reconciler ran": exemplar +
             # count per condition, enough to understand months later why the
@@ -428,6 +453,12 @@ def reconcile_monthly_snapshots() -> None:
                 reasons.append(
                     f"{n} transação(ões) nova(s) até o fim do mês "
                     f"(ex.: {ex.ticker} {ex.date.isoformat()})"
+                )
+            if tx_changed:
+                reasons.append(
+                    "lançamento editado ou excluído até o fim do mês"
+                    if row.ledger_hash
+                    else "primeira conferência dos lançamentos do mês"
                 )
             before_total = row.total_brl
             snapshot = generate_monthly_snapshot(
@@ -503,10 +534,27 @@ def daily_backup() -> None:
         result.total_backups,
         len(result.deleted),
     )
+    if result.manual_deleted:
+        logger.info(
+            "Manual backups older than %d days deleted: %d (%s)",
+            settings.backup_manual_keep_days,
+            len(result.manual_deleted),
+            ", ".join(result.manual_deleted),
+        )
     if result.mirror_error:
         logger.warning("Backup mirror copy failed: %s", result.mirror_error)
     elif result.mirror_path:
         logger.info("Backup mirrored to %s", result.mirror_path)
+
+
+def prune_intraday_quotes() -> None:
+    with SessionLocal() as db:
+        deleted, kept = prune_intraday_snapshots(db)
+    logger.info(
+        "Intraday prune: %d snapshot row(s) deleted, %d kept (the newest per ticker)",
+        deleted,
+        kept,
+    )
 
 
 def startup_backup() -> None:
@@ -594,7 +642,10 @@ def create_scheduler() -> BackgroundScheduler:
         reconcile_monthly_snapshots,
         "cron",
         id="reconcile_monthly_snapshots",
-        hour=0,
+        # 00:30 and 06:30 BRT. The first closes the month that just ended,
+        # which the screen stops computing on request at midnight; the
+        # second takes in the last session's official closes, read at 06:00.
+        hour="3,9",
         minute=30,
         # Same literal config that fixed the COTAHIST job: daily + at
         # startup (next_run_time=now), with the scheduler-wide
@@ -635,6 +686,19 @@ def create_scheduler() -> BackgroundScheduler:
         id="daily_backup",
         hour=0,
         minute=20,
+    )
+    scheduler.add_job(
+        prune_intraday_quotes,
+        "cron",
+        id="prune_intraday_quotes",
+        hour=6,
+        minute=45,  # 03:45 BRT: after the backup, before the 06:00 COTAHIST job
+        # A suspended night runs on wake (misfire_grace_time=None), but a
+        # machine that was OFF at 03:45 comes back with no memory of the
+        # missed run. So it also runs at startup: pruning is safe at any
+        # hour (only rows nothing reads go), and a laptop shut down every
+        # night still gets it once a day.
+        next_run_time=datetime.now(timezone.utc) + timedelta(minutes=3),
     )
     # The 00:20 cron alone never fired from 2026-08-18 to 2026-10-18: the
     # WSL distro was rebooting every 5 minutes and no process lived through

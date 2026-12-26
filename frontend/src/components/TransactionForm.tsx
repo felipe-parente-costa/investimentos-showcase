@@ -14,6 +14,11 @@ import {
   INDEXER_LABELS,
   MARKET_LABELS,
   OPERATION_LABELS,
+  decimalToInput,
+  formatMoney,
+  formatQuantity,
+  normalizeDecimal,
+  todaySaoPaulo,
 } from '../lib/format'
 
 interface Props {
@@ -24,7 +29,7 @@ interface Props {
 
 const inputClass =
   'w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-1.5 text-sm ' +
-  'text-slate-200 placeholder:text-slate-600 focus:border-sky-600 focus:outline-none'
+  'text-slate-200 placeholder:text-slate-500 focus:border-sky-600 focus:outline-none'
 
 function Field({ label, children }: { label: string; children: React.ReactNode }) {
   return (
@@ -42,7 +47,7 @@ export default function TransactionForm({ initial, onSubmit, onCancel }: Props) 
     initial?.operation === 'custody_transfer' ? 'custody_transfer' : 'transaction',
   )
   const [form, setForm] = useState<TransactionInput>({
-    date: initial?.date ?? new Date().toISOString().slice(0, 10),
+    date: initial?.date ?? todaySaoPaulo(),
     ticker: initial?.ticker ?? '',
     asset_name: initial?.asset_name ?? '',
     asset_class: initial?.asset_class ?? 'stock',
@@ -54,9 +59,9 @@ export default function TransactionForm({ initial, onSubmit, onCancel }: Props) 
     indexer: initial?.indexer ?? null,
     currency: initial?.currency ?? 'BRL',
     operation: initial?.operation ?? 'buy',
-    quantity: initial?.quantity ?? '',
-    unit_price: initial?.unit_price ?? '0',
-    fees: initial?.fees ?? '0',
+    quantity: decimalToInput(initial?.quantity ?? ''),
+    unit_price: decimalToInput(initial?.unit_price ?? '0'),
+    fees: decimalToInput(initial?.fees ?? '0'),
     notes: initial?.notes ?? '',
   })
   const [error, setError] = useState<string | null>(null)
@@ -66,8 +71,22 @@ export default function TransactionForm({ initial, onSubmit, onCancel }: Props) 
     setForm((current) => ({ ...current, [key]: value }))
   }
 
+  // Campos vazios de preço e taxa valem zero; a quantidade é obrigatória.
+  const quantity = normalizeDecimal(form.quantity)
+  const unitPrice = normalizeDecimal(form.unit_price.trim() || '0')
+  const fees = normalizeDecimal(form.fees.trim() || '0')
+
   async function handleSubmit(event: React.FormEvent) {
     event.preventDefault()
+    const invalid = [
+      quantity == null && 'quantidade',
+      mode === 'transaction' && unitPrice == null && 'preço unitário',
+      mode === 'transaction' && fees == null && 'taxas',
+    ].filter(Boolean)
+    if (quantity == null || invalid.length > 0) {
+      setError(`Número inválido em: ${invalid.join(', ')}. Use, por exemplo, 1.500,50.`)
+      return
+    }
     setSaving(true)
     setError(null)
     try {
@@ -78,7 +97,7 @@ export default function TransactionForm({ initial, onSubmit, onCancel }: Props) 
           asset_class: 'crypto',
           market: 'crypto',
           operation: 'custody_transfer',
-          quantity: form.quantity,
+          quantity,
           unit_price: '0',
           fees: '0',
           currency: 'BRL',
@@ -89,6 +108,9 @@ export default function TransactionForm({ initial, onSubmit, onCancel }: Props) 
       } else {
         await onSubmit({
           ...form,
+          quantity,
+          unit_price: unitPrice ?? '0',
+          fees: fees ?? '0',
           asset_name: form.asset_name || null,
           institution: form.institution || null,
           // Custody only applies to crypto; drop it otherwise.
@@ -105,6 +127,9 @@ export default function TransactionForm({ initial, onSubmit, onCancel }: Props) 
       setSaving(false)
     }
   }
+
+  // Enquanto a moeda está sendo digitada ("US") o Intl recusaria o código.
+  const currency = /^[A-Z]{3}$/.test(form.currency) ? form.currency : 'BRL'
 
   const toggle = (
     <div className="flex gap-1 rounded-lg border border-slate-700 bg-slate-950 p-1 text-xs">
@@ -171,7 +196,7 @@ export default function TransactionForm({ initial, onSubmit, onCancel }: Props) 
               inputMode="decimal"
               value={form.quantity}
               onChange={(e) => set('quantity', e.target.value)}
-              placeholder="0.3"
+              placeholder="0,3"
               className={inputClass}
             />
           </Field>
@@ -394,6 +419,12 @@ export default function TransactionForm({ initial, onSubmit, onCancel }: Props) 
           />
         </Field>
       </div>
+      {quantity != null && unitPrice != null && Number(unitPrice) !== 0 && (
+        <p className="text-xs tabular-nums text-slate-500">
+          {formatQuantity(quantity)} × {formatMoney(unitPrice, currency)} ={' '}
+          {formatMoney(String(Number(quantity) * Number(unitPrice)), currency)}
+        </p>
+      )}
       {error && <p className="text-sm text-red-400">{error}</p>}
       <div className="flex gap-2">
         <button

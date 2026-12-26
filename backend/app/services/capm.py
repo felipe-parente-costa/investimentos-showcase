@@ -43,12 +43,10 @@ from app.services.history import (
     get_daily_closes,
     load_market_data,
 )
+from app.services.periods import normalize_period, period_label, window_start
 
 TRADING_DAYS = 252
 MIN_OBS = 20  # minimum paired daily returns to report a coefficient
-PERIODS = ("6M", "1A", "2A", "MAX")
-PERIOD_DAYS = {"6M": 182, "1A": 365, "2A": 730}
-PERIOD_LABEL = {"6M": "6 meses", "1A": "1 ano", "2A": "2 anos", "MAX": "máximo"}
 
 
 @dataclass
@@ -255,12 +253,6 @@ def _irx_daily_returns(
     return out, []
 
 
-def _window_start(period: str, days: list[date]) -> date:
-    if period == "MAX":
-        return days[0]
-    return days[-1] - timedelta(days=PERIOD_DAYS[period])
-
-
 def _restrict(returns: dict[date, float], start: date) -> dict[date, float]:
     return {d: r for d, r in returns.items() if d >= start}
 
@@ -269,10 +261,8 @@ def _restrict(returns: dict[date, float], start: date) -> dict[date, float]:
 
 
 def build_capm(db: Session, period: str = "1A") -> CapmResult:
-    period = period.upper()
-    if period not in PERIODS:
-        period = "1A"
-    result = CapmResult(period=period, period_label=PERIOD_LABEL[period])
+    period = normalize_period(period, "1A")
+    result = CapmResult(period=period, period_label=period_label(period))
 
     transactions = db.execute(select(Transaction)).scalars().all()
     if not transactions:
@@ -280,7 +270,7 @@ def build_capm(db: Session, period: str = "1A") -> CapmResult:
 
     data = load_market_data(db, transactions)
     days = data.days
-    start = _window_start(period, days)
+    start = window_start(period, days[-1])
 
     # Only fetch the benchmarks/risk-frees that a populated segment needs, so
     # an empty book (e.g. no US holdings) triggers no external call.
@@ -313,7 +303,7 @@ def build_capm(db: Session, period: str = "1A") -> CapmResult:
             benchmark_label=seg.benchmark_label,
             risk_free_label=seg.risk_free_label,
             period=period,
-            period_label=PERIOD_LABEL[period],
+            period_label=period_label(period),
             note=seg.note,
         )
         subset = subsets[seg.key]

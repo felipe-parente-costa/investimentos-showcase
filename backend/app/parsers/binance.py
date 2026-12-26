@@ -89,7 +89,7 @@ def _parse_trade_rows(rows: list[tuple]) -> ParseResult:
         side = str(values["Side"]).strip().upper()
         operation = SIDE_MAP.get(side)
         if operation is None:
-            skipped.append(SkippedRow(row_number, side, "unmapped trade side"))
+            skipped.append(SkippedRow(row_number, side, "lado da ordem não reconhecido"))
             continue
 
         executed_qty, base_asset = _split_amount(values["Executed"], row_number)
@@ -101,7 +101,7 @@ def _parse_trade_rows(rows: list[tuple]) -> ParseResult:
             # USDTBRL: buying the intermediate stablecoin, not a wallet asset.
             # Same rule as the Order History path — see UNTRACKED_BASE_ASSETS.
             skipped.append(
-                SkippedRow(row_number, str(values["Pair"]), f"{base_asset} not tracked")
+                SkippedRow(row_number, str(values["Pair"]), f"{base_asset} não rastreado")
             )
             continue
 
@@ -194,13 +194,13 @@ def _parse_order_rows(rows: list[tuple]) -> ParseResult:
         status = str(values["Status"]).strip().upper()
         if status != "FILLED":
             # CANCELED/EXPIRED/PARTIALLY_FILLED-then-canceled moved nothing.
-            skipped.append(SkippedRow(row_number, status, "order not filled"))
+            skipped.append(SkippedRow(row_number, status, "ordem não executada"))
             continue
 
         side = str(values["Side"]).strip().upper()
         operation = SIDE_MAP.get(side)
         if operation is None:
-            skipped.append(SkippedRow(row_number, side, "unmapped trade side"))
+            skipped.append(SkippedRow(row_number, side, "lado da ordem não reconhecido"))
             continue
 
         executed_qty, base_asset = _split_amount(values["Executed"], row_number)
@@ -212,7 +212,7 @@ def _parse_order_rows(rows: list[tuple]) -> ParseResult:
         if base_asset in UNTRACKED_BASE_ASSETS:
             # USDTBRL: buying the intermediate stablecoin, not a wallet asset.
             skipped.append(
-                SkippedRow(row_number, str(values["Pair"]), f"{base_asset} not tracked")
+                SkippedRow(row_number, str(values["Pair"]), f"{base_asset} não rastreado")
             )
             continue
 

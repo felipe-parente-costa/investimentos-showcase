@@ -17,6 +17,8 @@ def main() -> None:
         print(f"Cópia externa falhou: {result.mirror_error}")
     if result.deleted:
         print(f"Removidos na rotação: {', '.join(result.deleted)}")
+    if result.manual_deleted:
+        print(f"Backups manuais expirados: {', '.join(result.manual_deleted)}")
 
 
 if __name__ == "__main__":

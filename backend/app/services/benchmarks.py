@@ -95,6 +95,16 @@ def fetch_ipca_rates(ticker: str, start: date, end: date) -> dict[date, Decimal]
     return _fetch_sgs_series(SGS_IPCA_URL, "IPCA", start, end)
 
 
+def ipca_rates(db: Session, start: date, end: date) -> dict[date, Decimal]:
+    """Monthly IPCA covering `start`. Rates are dated the first of their
+    month, so the read goes back to it: from the 15th on, the month's own
+    rate used to fall outside the window and the index opened with a hole."""
+    return get_daily_closes(
+        db, "IPCA", None, start.replace(day=1), end,
+        fetcher=fetch_ipca_rates, currency="BRL", source="sgs",
+    )
+
+
 def _annualized_daily_factor(annual_pct: Decimal, day_count: int = BUSINESS_DAYS_PER_YEAR) -> Decimal:
     """Daily compounding factor for a fixed annual rate (e.g. 6 for +6%
     a.a.), using the 252 business-day convention (same base as CDI)."""
@@ -254,14 +264,15 @@ def benchmark_index_series(
         else:
             warnings.append("BTC indisponível (Binance)")
 
-    if "ipca6" in keys:
-        ipca_rates = get_daily_closes(
-            db, "IPCA", None, start, end, fetcher=fetch_ipca_rates, currency="BRL", source="sgs"
-        )
-        if ipca_rates:
-            benchmarks["ipca6"] = _ipca_plus_index(ipca_rates, days, Decimal("6"))
+    if "ipca" in keys or "ipca6" in keys:
+        ipca = ipca_rates(db, start, end)
+        if not ipca:
+            warnings.append("IPCA indisponível (SGS)")
         else:
-            warnings.append("IPCA+6 indisponível (SGS)")
+            if "ipca" in keys:
+                benchmarks["ipca"] = _ipca_plus_index(ipca, days, Decimal("0"))
+            if "ipca6" in keys:
+                benchmarks["ipca6"] = _ipca_plus_index(ipca, days, Decimal("6"))
 
     if "dolar5" in keys:
         fx_series = get_usd_brl_series(db, start, end)

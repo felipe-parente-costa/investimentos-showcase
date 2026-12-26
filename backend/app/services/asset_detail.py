@@ -32,10 +32,12 @@ from decimal import ROUND_HALF_UP, Decimal
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from app.models.enums import AssetClass, Market, Operation, Source
+from app.models.enums import AssetClass, Market, Operation
 from app.models.quote import Quote
 from app.models.transaction import Transaction
+from app.services.adjustments import adjustment_ids, is_correction_leg
 from app.services.assets import get_asset_meta
+from app.services.benchmarks import benchmark_index_series
 from app.services.history import (
     SplitStep,
     _holding_windows,
@@ -69,6 +71,10 @@ class AssetPoint:
     average_price: Decimal | None  # None while nothing is held
     quantity: Decimal
     value_brl: Decimal
+    # Return since the purchase, income included, in BRL, and the index's
+    # over the days the asset was held. Base 100; None on days not held.
+    return_index: Decimal | None = None
+    benchmark_index: Decimal | None = None
 
 
 @dataclass
@@ -117,10 +123,40 @@ class AssetDetail:
     # "-adj": the as-traded conversion could not be verified), so trades
     # made before a later bonus or split sit away from the price line.
     price_adjusted_by_source: bool = False
+    benchmark: str | None = None  # cdi | ibov | ifix | sp500 | btc
     points: list[AssetPoint] = field(default_factory=list)
     trades: list[AssetTrade] = field(default_factory=list)
     splits: list[AssetSplit] = field(default_factory=list)
     transactions: list[Transaction] = field(default_factory=list)
+    adjustment_ids: set[str] = field(default_factory=set)
+
+
+def _benchmark_of(ticker: str, market: Market, asset_class: AssetClass) -> str:
+    """The index the asset is read against."""
+    if asset_class is AssetClass.fixed_income:
+        return "cdi"
+    if market is Market.crypto:
+        return "cdi" if ticker == "BTC" else "btc"
+    if market is Market.us:
+        return "sp500"
+    return "ifix" if asset_class is AssetClass.fii else "ibov"
+
+
+def _while_held(
+    index: list[Decimal | None] | None, totals: list[Decimal]
+) -> list[Decimal | None]:
+    """The index compounded only over the days the asset was in the book,
+    so an exit and a later return are not charged with the time away."""
+    if index is None:
+        return [None] * len(totals)
+    level = Decimal("100")
+    out: list[Decimal | None] = [level if totals[0] else None]
+    for i in range(1, len(totals)):
+        before, now = index[i - 1], index[i]
+        if totals[i - 1] and before and now is not None:
+            level *= now / before
+        out.append(level if totals[i] and now is not None else None)
+    return out
 
 
 def build_asset_detail(db: Session, ticker: str) -> AssetDetail | None:
@@ -191,6 +227,15 @@ def build_asset_detail(db: Session, ticker: str) -> AssetDetail | None:
             )
         )
 
+    benchmark = _benchmark_of(ticker, market, asset_class)
+    series = benchmark_index_series(db, data.days, (benchmark,))[0].get(benchmark)
+    held_index = _while_held(series, totals)
+    for index, point in zip(range(start, chart_end + 1), points):
+        if totals[index]:
+            point.return_index = twr[index].quantize(RATIO)
+            if held_index[index] is not None:
+                point.benchmark_index = held_index[index].quantize(RATIO)
+
     meta = get_asset_meta(db, ticker, market, asset_class)
     return AssetDetail(
         ticker=ticker,
@@ -227,11 +272,13 @@ def build_asset_detail(db: Session, ticker: str) -> AssetDetail | None:
             totals[-1] / portfolio_totals[-1] if portfolio_totals[-1] > 0 else None
         ),
         returns=returns,
+        benchmark=benchmark if series else None,
         price_adjusted_by_source=_adjusted_by_source(db, ticker, first_date, last_day),
         points=points,
         trades=_trades(own, steps),
         splits=[AssetSplit(date=step.effective, ratio=step.ratio) for step in steps],
         transactions=sorted(own, key=_engine_order, reverse=True),
+        adjustment_ids=adjustment_ids(own),
     )
 
 
@@ -273,13 +320,6 @@ def _basis(day: date, steps: list[SplitStep]) -> Decimal:
     return basis
 
 
-def _is_correction_leg(tx: Transaction) -> bool:
-    """Manual legs written to correct the book carry a bracketed tag in the
-    notes ([ajuste-emprestimo-hist], [segregacao-axia7], ...); a manual
-    trade the user simply typed in does not."""
-    return tx.source is Source.manual and (tx.notes or "").lstrip().startswith("[")
-
-
 def _trades(ordered: list[Transaction], steps: list[SplitStep]) -> list[AssetTrade]:
     """The days the quantity held really changed through a priced buy or
     sell, on today's share basis. Splits and bonuses are not trades."""
@@ -304,7 +344,7 @@ def _trades(ordered: list[Transaction], steps: list[SplitStep]) -> list[AssetTra
             tx.operation in (Operation.buy, Operation.sell)
             and tx.quantity > 0
             and tx.unit_price > 0
-            and not _is_correction_leg(tx)
+            and not is_correction_leg(tx)
         ):
             fills.setdefault(tx.date, {}).setdefault(tx.operation, []).append(
                 (tx.quantity, tx.unit_price)

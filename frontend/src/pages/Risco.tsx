@@ -1,26 +1,22 @@
-import { useEffect, useState } from 'react'
-import { getRisk, type RiskGroupBy, type RiskPeriod, type RiskResponse } from '../api/client'
+import { useEffect, useMemo, useState } from 'react'
+import { getRisk, type RiskGroupBy, type RiskResponse } from '../api/client'
 import RiskSummaryCards from '../components/RiskSummaryCards'
 import DrawdownChart from '../components/DrawdownChart'
 import RollingVolatilityChart from '../components/RollingVolatilityChart'
 import ReturnHistogram from '../components/ReturnHistogram'
+import RiskOverview from '../components/RiskOverview'
 import StressScenarios from '../components/StressScenarios'
 import RiskGroupsSection from '../components/RiskGroupsSection'
 import RiskReturnScatter from '../components/RiskReturnScatter'
 import BenchmarkComparison from '../components/BenchmarkComparison'
 import FixedIncomeRiskCard from '../components/FixedIncomeRiskCard'
 import CorrelationExplorer from '../components/CorrelationExplorer'
+import CapmSection from '../components/CapmSection'
+import PeriodPicker from '../components/PeriodPicker'
 import { SkeletonChart } from '../components/Skeleton'
-
-const PERIODS: RiskPeriod[] = ['3M', '6M', 'YTD', '1A', '2A', 'MAX']
-const PERIOD_LABELS: Record<RiskPeriod, string> = {
-  '3M': '3M',
-  '6M': '6M',
-  YTD: 'No ano',
-  '1A': '1A',
-  '2A': '2A',
-  MAX: 'Desde o início',
-}
+import { formatMoment } from '../lib/format'
+import { loadLast, saveLast } from '../lib/lastResult'
+import { isCustomPeriod, usePeriod } from '../lib/periods'
 
 // A seção era uma rolagem só de ~5.500 px. Abas por pergunta: como a
 // carteira oscila, como se compara ao mercado, onde o risco se concentra e
@@ -33,6 +29,7 @@ const TABS: { value: RiskTab; label: string }[] = [
   { value: 'concentracao', label: 'Concentração' },
   { value: 'correlacao', label: 'Correlação' },
 ]
+const CAPM_SEGMENTS = ['br_total', 'br_stock', 'br_fii', 'us']
 const TAB_KEY = 'lastro-risco-aba'
 
 function storedTab(): RiskTab {
@@ -46,27 +43,42 @@ function storedTab(): RiskTab {
 
 export default function Risco() {
   const [tab, setTabState] = useState<RiskTab>(storedTab)
-  const [period, setPeriod] = useState<RiskPeriod>('1A')
+  const [period, setPeriod] = usePeriod()
   const [groupBy, setGroupBy] = useState<RiskGroupBy>('sector')
-  const [data, setData] = useState<RiskResponse | null>(null)
-  const [error, setError] = useState(false)
+  const key = `risco:${period}:${groupBy}`
+  // `at` só enquanto o que está na tela é o resultado guardado.
+  const [shown, setShown] = useState<{ key: string; data: RiskResponse; at: string | null } | null>(
+    null,
+  )
+  const [failedKey, setFailedKey] = useState<string | null>(null)
 
   useEffect(() => {
     let cancelled = false
     getRisk({ period, groupBy })
       .then((response) => {
+        // Uma data escolhida à mão não se repete: guardar encheria o navegador.
+        if (!isCustomPeriod(period)) saveLast(key, response)
         if (!cancelled) {
-          setData(response)
-          setError(false)
+          setShown({ key, data: response, at: null })
+          setFailedKey(null)
         }
       })
       .catch(() => {
-        if (!cancelled) setError(true)
+        if (!cancelled) setFailedKey(key)
       })
     return () => {
       cancelled = true
     }
-  }, [period, groupBy])
+  }, [period, groupBy, key])
+
+  // O cálculo leva alguns segundos: até ele chegar, a tela mostra o último
+  // resultado desta mesma janela, com a hora em que foi feito.
+  const saved = useMemo(() => loadLast<RiskResponse>(key), [key])
+  const current =
+    shown?.key === key ? shown : saved ? { key, data: saved.data, at: saved.savedAt } : shown
+  const data = current?.data ?? null
+  const failed = failedKey === key
+  const error = failed && data === null
 
   function setTab(next: RiskTab) {
     setTabState(next)
@@ -81,32 +93,26 @@ export default function Risco() {
     <main className="mx-auto max-w-6xl space-y-4 p-4 sm:p-6">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
-          <h2 className="font-display text-lg font-semibold">Risco</h2>
+          <h2 className="font-display text-xl font-semibold">Risco</h2>
           <p className="mt-1 text-sm text-slate-400">
-            Terminal de risco da carteira consolidada: volatilidade, perdas extremas,
-            concentração e exposição por setor e sub-setor.
+            Quanto a carteira oscila, quanto já caiu, onde o risco se concentra.
           </p>
+          {data !== null && (failed || current?.key !== key || current.at) && (
+            <p role="status" className="mt-1 text-xs text-slate-400">
+              {failed
+                ? 'Não foi possível recalcular agora. '
+                : 'Recalculando… '}
+              {current?.key === key && current.at
+                ? `Mostrando o resultado de ${formatMoment(current.at)}.`
+                : 'Os números abaixo são da janela anterior.'}
+            </p>
+          )}
         </div>
-        <div className="flex gap-1">
-          {PERIODS.map((option) => (
-            <button
-              key={option}
-              type="button"
-              onClick={() => setPeriod(option)}
-              className={`rounded-md px-2 py-1 text-xs ${
-                period === option
-                  ? 'bg-slate-700 text-slate-100'
-                  : 'text-slate-400 hover:bg-slate-800'
-              }`}
-            >
-              {PERIOD_LABELS[option]}
-            </button>
-          ))}
-        </div>
+        <PeriodPicker value={period} onChange={setPeriod} />
       </div>
 
       {error && (
-        <div className="rounded-xl border border-red-900 bg-red-950/40 p-4 text-sm text-red-300">
+        <div className="rounded-xl border border-red-900 bg-alarm p-4 text-sm text-red-300">
           Não foi possível carregar as métricas de risco.
         </div>
       )}
@@ -142,27 +148,45 @@ export default function Risco() {
         <>
           {tab === 'resumo' && (
             <>
-              <RiskSummaryCards
-                overall={data.overall}
-                periodLabel={data.period_label}
-                varHorizons={data.var_horizons}
+              <RiskOverview
+                data={data}
+                // A janela do que está na tela, que pode ainda ser a anterior.
+                period={current?.key.split(':')[1] ?? period}
+                onOpenConcentration={() => setTab('concentracao')}
               />
+              <DrawdownChart points={data.drawdown_series} error={false} />
 
-              <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
-                <DrawdownChart points={data.drawdown_series} error={false} />
-                <RollingVolatilityChart
-                  points21d={data.rolling_volatility_21d}
-                  points63d={data.rolling_volatility_63d}
-                  error={false}
-                />
-              </div>
-
-              <ReturnHistogram
-                returns={data.daily_returns}
-                error={false}
-                skewness={data.overall.skewness}
-                kurtosisExcess={data.overall.kurtosis_excess}
-              />
+              {/* Tudo o que um relatório profissional traz continua a um clique. */}
+              <details className="group">
+                <summary className="cursor-pointer rounded-xl border border-slate-800 bg-slate-900 px-4 py-3 text-sm text-slate-300 hover:bg-slate-800/40 sm:px-6">
+                  <span className="font-semibold text-slate-200">Detalhes técnicos</span>
+                  <span className="text-slate-500">
+                    {' '}
+                    · volatilidade, Sharpe, VaR, beta, concentração, distribuição dos retornos
+                  </span>
+                </summary>
+                <div className="mt-4 space-y-4">
+                  <RiskSummaryCards
+                    overall={data.overall}
+                    periodLabel={data.period_label}
+                    varHorizons={data.var_horizons}
+                  />
+                  <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
+                    <RollingVolatilityChart
+                      points21d={data.rolling_volatility_21d}
+                      points63d={data.rolling_volatility_63d}
+                      error={false}
+                    />
+                    <ReturnHistogram
+                      returns={data.daily_returns}
+                      error={false}
+                      skewness={data.overall.skewness}
+                      kurtosisExcess={data.overall.kurtosis_excess}
+                    />
+                  </div>
+                  <StressScenarios scenarios={data.stress_scenarios} />
+                </div>
+              </details>
             </>
           )}
 
@@ -172,6 +196,11 @@ export default function Risco() {
                 comparisons={data.benchmark_comparison}
                 periodLabel={data.period_label}
               />
+              {data.benchmark_comparison.length === 0 && (
+                <p className="text-sm text-slate-500">
+                  A comparação mês a mês com IBOV e S&P 500 pede uma janela de 12 meses ou mais.
+                </p>
+              )}
 
               <RiskReturnScatter
                 data={data.risk_return}
@@ -180,7 +209,7 @@ export default function Risco() {
                 periodLabel={data.period_label}
               />
 
-              <StressScenarios scenarios={data.stress_scenarios} />
+              <CapmSection segmentKeys={CAPM_SEGMENTS} period={period} />
             </>
           )}
 
@@ -193,6 +222,7 @@ export default function Risco() {
                 groupBy={groupBy}
                 onGroupByChange={setGroupBy}
                 error={false}
+                period={period}
               />
 
               <FixedIncomeRiskCard data={data.fixed_income ?? undefined} />
@@ -200,13 +230,13 @@ export default function Risco() {
           )}
 
           {tab === 'correlacao' && (
-            <CorrelationExplorer groupCorrelation={data.group_correlation} groupBy={groupBy} />
+            <CorrelationExplorer groupCorrelation={data.group_correlation} groupBy={groupBy} period={period} />
           )}
 
           {data.warnings.length > 0 && (
-            <details className="rounded-xl border border-amber-900/60 bg-amber-950/20 p-4 text-xs text-amber-300">
-              <summary className="cursor-pointer font-medium">
-                {data.warnings.length} aviso(s) no cálculo de risco
+            <details className="rounded-xl border border-slate-800 bg-slate-900/60 px-4 py-2.5 text-xs text-slate-400">
+              <summary className="cursor-pointer">
+                {data.warnings.length} {data.warnings.length === 1 ? 'nota' : 'notas'} sobre o cálculo
               </summary>
               <ul className="mt-2 list-inside list-disc space-y-1">
                 {data.warnings.map((warning) => (

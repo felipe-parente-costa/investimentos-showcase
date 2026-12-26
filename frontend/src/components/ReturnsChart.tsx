@@ -1,7 +1,6 @@
 import { useEffect, useMemo, useState } from 'react'
 import {
   CartesianGrid,
-  Legend,
   Line,
   LineChart,
   ResponsiveContainer,
@@ -9,23 +8,12 @@ import {
   XAxis,
   YAxis,
 } from 'recharts'
-import {
-  getReturns,
-  type ReturnSeries,
-  type ReturnsPeriod,
-} from '../api/client'
+import { getReturns, type ReturnSeries } from '../api/client'
 import { BENCHMARK_COLORS, SECTION_COLORS } from '../lib/colors'
+import { minus } from '../lib/format'
+import { WEB_COPY } from '../lib/webCopy'
+import type { Period } from '../lib/periods'
 import { SkeletonChart } from './Skeleton'
-
-const PERIODS: ReturnsPeriod[] = ['1M', '3M', '6M', 'YTD', '1A', 'MAX']
-const PERIOD_LABELS: Record<ReturnsPeriod, string> = {
-  '1M': '1M',
-  '3M': '3M',
-  '6M': '6M',
-  YTD: 'YTD',
-  '1A': '1A',
-  MAX: 'Desde o início',
-}
 
 interface LineDef {
   key: string
@@ -37,7 +25,7 @@ interface LineDef {
 const SEGMENTS: LineDef[] = [
   { key: 'total', label: 'Carteira Total', color: SECTION_COLORS.total, kind: 'segment' },
   { key: 'br', label: 'Brasil (B3)', color: SECTION_COLORS.br, kind: 'segment' },
-  { key: 'us', label: 'EUA (Avenue)', color: SECTION_COLORS.us, kind: 'segment' },
+  { key: 'us', label: WEB_COPY ? 'EUA' : 'EUA (Avenue)', color: SECTION_COLORS.us, kind: 'segment' },
   { key: 'crypto', label: 'Cripto', color: SECTION_COLORS.crypto, kind: 'segment' },
   { key: 'rf', label: 'Renda Fixa', color: SECTION_COLORS.rf, kind: 'segment' },
 ]
@@ -84,8 +72,7 @@ function mergeByDate(series: ReturnSeries[]): Record<string, number | string | n
   )
 }
 
-export default function ReturnsChart() {
-  const [period, setPeriod] = useState<ReturnsPeriod>('1A')
+export default function ReturnsChart({ period }: { period: Period }) {
   const [selected, setSelected] = useState<Record<string, boolean>>({
     total: true,
   })
@@ -150,22 +137,6 @@ export default function ReturnsChart() {
             (acumulada no período, %)
           </span>
         </p>
-        <div className="flex gap-1">
-          {PERIODS.map((option) => (
-            <button
-              key={option}
-              type="button"
-              onClick={() => setPeriod(option)}
-              className={`rounded-md px-2 py-1 text-xs ${
-                period === option
-                  ? 'bg-slate-700 text-slate-100'
-                  : 'text-slate-400 hover:bg-slate-800'
-              }`}
-            >
-              {PERIOD_LABELS[option]}
-            </button>
-          ))}
-        </div>
       </div>
 
       <div className="mb-3 space-y-1.5">
@@ -175,7 +146,7 @@ export default function ReturnsChart() {
           ))}
         </div>
         <div className="flex flex-wrap gap-1">
-          <span className="px-2 py-1 text-xs text-slate-600">Benchmarks:</span>
+          <span className="px-2 py-1 text-xs text-slate-500">Benchmarks:</span>
           {BENCHMARKS.map((line) => (
             <Checkbox key={line.key} line={line} />
           ))}
@@ -205,7 +176,7 @@ export default function ReturnsChart() {
                 minTickGap={48}
               />
               <YAxis
-                tickFormatter={(value: number) => `${value.toFixed(0)}%`}
+                tickFormatter={(value: number) => minus(`${value.toFixed(0)}%`)}
                 tick={{ fill: 'var(--color-slate-500)', fontSize: 12 }}
                 axisLine={false}
                 tickLine={false}
@@ -213,7 +184,7 @@ export default function ReturnsChart() {
               />
               <Tooltip
                 formatter={(value, name) => [
-                  value == null ? '—' : pctFormatter.format(Number(value)) + '%',
+                  value == null ? '—' : minus(pctFormatter.format(Number(value))) + '%',
                   LABEL[String(name)] ?? String(name),
                 ]}
                 labelFormatter={(label) =>
@@ -225,11 +196,6 @@ export default function ReturnsChart() {
                   borderRadius: '0.5rem',
                   color: 'var(--color-slate-200)',
                 }}
-              />
-              <Legend
-                formatter={(value: string) => (
-                  <span className="text-xs text-slate-300">{LABEL[value] ?? value}</span>
-                )}
               />
               {activeKeys.map((key) => (
                 <Line

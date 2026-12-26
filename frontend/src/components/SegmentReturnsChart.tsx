@@ -9,18 +9,11 @@ import {
   XAxis,
   YAxis,
 } from 'recharts'
-import { getReturns, type ReturnSeries, type ReturnsPeriod } from '../api/client'
+import { getReturns, type ReturnSeries } from '../api/client'
+import Info from './Info'
 import { SkeletonChart } from './Skeleton'
-
-const PERIODS: ReturnsPeriod[] = ['1M', '3M', '6M', 'YTD', '1A', 'MAX']
-const PERIOD_LABELS: Record<ReturnsPeriod, string> = {
-  '1M': '1M',
-  '3M': '3M',
-  '6M': '6M',
-  YTD: 'YTD',
-  '1A': '1A',
-  MAX: 'Desde o início',
-}
+import { minus } from '../lib/format'
+import type { Period } from '../lib/periods'
 
 const monthFormatter = new Intl.DateTimeFormat('pt-BR', { month: 'short', year: '2-digit' })
 const dayFormatter = new Intl.DateTimeFormat('pt-BR', {
@@ -44,6 +37,7 @@ interface Props {
   segmentKey: string
   segmentLabel: string
   color: string
+  period: Period
   benchmark?: Benchmark
   // 'USD' values the segment in dollars (EUA/Cripto); default BRL.
   currency?: 'BRL' | 'USD'
@@ -65,10 +59,10 @@ export default function SegmentReturnsChart({
   segmentKey,
   segmentLabel,
   color,
+  period,
   benchmark,
   currency = 'BRL',
 }: Props) {
-  const [period, setPeriod] = useState<ReturnsPeriod>('1A')
   const [series, setSeries] = useState<ReturnSeries[] | null>(null)
   const [error, setError] = useState(false)
 
@@ -108,33 +102,10 @@ export default function SegmentReturnsChart({
     <div className="rounded-xl border border-slate-800 bg-slate-900 p-6">
       <div className="mb-3 flex flex-wrap items-center justify-between gap-3">
         <div>
-          <p className="text-sm text-slate-400">
-            Rentabilidade do segmento{' '}
-            <span className="text-xs text-slate-500">
-              (TWR acumulado no período{currency === 'USD' ? ', em US$' : ''}, %)
-            </span>
+          <p className="text-section">
+            Rentabilidade{currency === 'USD' ? ', em dólar' : ''}
+            <Info term="twr" />
           </p>
-          <p className="mt-0.5 max-w-prose text-[11px] text-slate-500">
-            TWR (time-weighted): retorno do ativo ao longo do tempo, sem peso do
-            tamanho/data dos aportes. Pode divergir bastante do retorno simples da
-            posição (card acima) quando os aportes foram concentrados.
-          </p>
-        </div>
-        <div className="flex gap-1">
-          {PERIODS.map((option) => (
-            <button
-              key={option}
-              type="button"
-              onClick={() => setPeriod(option)}
-              className={`rounded-md px-2 py-1 text-xs ${
-                period === option
-                  ? 'bg-slate-700 text-slate-100'
-                  : 'text-slate-400 hover:bg-slate-800'
-              }`}
-            >
-              {PERIOD_LABELS[option]}
-            </button>
-          ))}
         </div>
       </div>
 
@@ -160,7 +131,7 @@ export default function SegmentReturnsChart({
                 minTickGap={48}
               />
               <YAxis
-                tickFormatter={(value: number) => `${value.toFixed(0)}%`}
+                tickFormatter={(value: number) => minus(`${value.toFixed(0)}%`)}
                 tick={{ fill: 'var(--color-slate-500)', fontSize: 12 }}
                 axisLine={false}
                 tickLine={false}
@@ -168,7 +139,7 @@ export default function SegmentReturnsChart({
               />
               <Tooltip
                 formatter={(value, name) => [
-                  value == null ? '—' : pctFormatter.format(Number(value)) + '%',
+                  value == null ? '—' : minus(pctFormatter.format(Number(value))) + '%',
                   labels[String(name)] ?? String(name),
                 ]}
                 labelFormatter={(label) =>
