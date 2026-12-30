@@ -79,7 +79,16 @@ export interface SegmentSummary {
 }
 
 export interface PortfolioResponse {
+  // Só o que está investido: base de rentabilidade, pesos e metas.
   total_market_value_brl: string
+  // Investido mais caixa: o patrimônio da Visão geral.
+  net_worth_brl: string
+  cash: {
+    brl: string | null
+    brl_as_of: string | null
+    usd: string | null
+    usd_as_of: string | null
+  }
   day_change_brl: string | null
   day_change_pct: string | null
   income_ytd_brl: string
@@ -326,7 +335,7 @@ export function deleteTransaction(id: string): Promise<void> {
   return request<void>(`/transactions/${id}`, { method: 'DELETE' })
 }
 
-export type ImportSource = 'cei' | 'avenue' | 'binance' | 'lending-events'
+export type ImportSource = 'cei' | 'avenue' | 'binance' | 'xp' | 'lending-events'
 
 export interface SkippedRow {
   row: number
@@ -359,6 +368,13 @@ export interface ImportResult {
   // Present and true on a preview: the real import path ran and everything
   // it did was rolled back.
   preview?: boolean
+  // Saldo em conta depois do arquivo (extratos da Avenue e da XP).
+  cash?: { currency: string; amount: string; as_of: string }
+}
+
+// Saldo da XP digitado, com a data de hoje.
+export function saveCashBalance(amount: string): Promise<ImportResult> {
+  return request<ImportResult>('/imports/cash', { method: 'PUT', body: { amount } })
 }
 
 // Reads the Binance account through the read-only API key (the same

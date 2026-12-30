@@ -8,7 +8,7 @@ from sqlalchemy.orm import Session
 from app.core.db import get_db, preview_session
 from app.models.enums import Market, Source
 from app.models.transaction import Transaction
-from app.parsers.avenue import parse_avenue_csv
+from app.parsers.avenue import parse_avenue_cash, parse_avenue_csv
 from app.parsers.base import (
     ParseError,
     ParseResult,
@@ -17,7 +17,10 @@ from app.parsers.base import (
 )
 from app.parsers.binance import convert_usdt_to_brl, parse_binance_xlsx
 from app.parsers.cei import parse_cei_xlsx
+from app.parsers.xp import parse_xp_balance
 from app.schemas.imports import (
+    CashBalanceOut,
+    CashIn,
     ImportResultOut,
     ImportWarningOut,
     LedgerFreshnessOut,
@@ -25,8 +28,11 @@ from app.schemas.imports import (
     SourceFreshnessOut,
 )
 from app.services import binance_api
+from app.services.avenue_precision import sync_exact_quantities
+from app.services.cash import current_cash, store_avenue_cash, store_brl_balance
 from app.services.freshness import ledger_freshness, record_import_run
 from app.services.fx import get_usd_brl
+from app.services.history import today_sp
 from app.services.importer import import_transactions
 from app.services.portfolio import ZERO, compute_positions
 from app.services.lending import (
@@ -321,10 +327,53 @@ async def import_avenue(
     return _maybe_preview(
         db,
         preview,
-        lambda session: _run_import(
-            content, parse_avenue_csv, session, Source.avenue, Market.us, "USD"
-        ),
+        lambda session: _import_avenue(session, content),
     )
+
+
+def _import_avenue(db: Session, content: bytes) -> ImportResultOut:
+    result = _run_import(
+        content, parse_avenue_csv, db, Source.avenue, Market.us, "USD"
+    )
+    sync_exact_quantities(db)
+    store_avenue_cash(db, parse_avenue_cash(content))
+    result.cash = _cash_out(db, "USD")
+    return result
+
+
+def _cash_out(db: Session, currency: str) -> CashBalanceOut:
+    cash = current_cash(db)
+    amount, as_of = (
+        (cash.usd, cash.usd_as_of) if currency == "USD" else (cash.brl, cash.brl_as_of)
+    )
+    return CashBalanceOut(currency=currency, amount=amount, as_of=as_of)
+
+
+@router.post("/xp", response_model=ImportResultOut, response_model_exclude_none=True)
+async def import_xp(
+    file: UploadFile, preview: bool = False, db: Session = Depends(get_db)
+) -> ImportResultOut:
+    """The XP account statement, read only for its balance."""
+    _require_extension(file, ".xlsx", "extrato de conta da XP")
+    content = await file.read()
+    try:
+        balance = parse_xp_balance(content)
+    except ParseError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    return _maybe_preview(
+        db, preview, lambda session: _store_balance(session, balance.as_of, balance.amount, False)
+    )
+
+
+@router.put("/cash", response_model=ImportResultOut, response_model_exclude_none=True)
+def type_cash_balance(payload: CashIn, db: Session = Depends(get_db)) -> ImportResultOut:
+    """The XP balance typed by the user, as of today."""
+    return _store_balance(db, today_sp(), payload.amount, True)
+
+
+def _store_balance(db: Session, as_of: date, amount: Decimal, typed: bool) -> ImportResultOut:
+    store_brl_balance(db, as_of, amount, typed)
+    return ImportResultOut(imported=0, duplicates=0, skipped=[], cash=_cash_out(db, "BRL"))
 
 
 @router.post("/lending-events", response_model=ImportResultOut, response_model_exclude_none=True)

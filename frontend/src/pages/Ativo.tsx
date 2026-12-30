@@ -285,10 +285,10 @@ export default function Ativo({ ticker }: { ticker: string }) {
             value={detail.market_value != null ? money(detail.market_value) : money(detail.total_cost)}
             sub={
               detail.quote_price != null
-                ? `${formatQuantity(detail.quantity)} × ${money(detail.quote_price)}${
+                ? `${formatQuantity(detail.quantity, detail.market)} × ${money(detail.quote_price)}${
                     detail.quote_date ? ` · ${formatDate(detail.quote_date)}` : ''
                   }`
-                : `${formatQuantity(detail.quantity)} · sem cotação, a custo`
+                : `${formatQuantity(detail.quantity, detail.market)} · sem cotação, a custo`
             }
           />
         ) : (
@@ -444,8 +444,8 @@ export default function Ativo({ ticker }: { ticker: string }) {
                   formatter={(value, name, item) => {
                     const row = item.payload as (typeof chart)[number]
                     const text = formatMoney(String(value), currency)
-                    if (name === 'buy') return [`${text} × ${formatQuantity(String(row.tradeQty))}`, 'Compra']
-                    if (name === 'sell') return [`${text} × ${formatQuantity(String(row.tradeQty))}`, 'Venda']
+                    if (name === 'buy') return [`${text} × ${formatQuantity(String(row.tradeQty), detail.market)}`, 'Compra']
+                    if (name === 'sell') return [`${text} × ${formatQuantity(String(row.tradeQty), detail.market)}`, 'Venda']
                     if (name === 'average') return [text, 'Preço médio']
                     return [text, 'Fechamento']
                   }}
@@ -602,7 +602,7 @@ export default function Ativo({ ticker }: { ticker: string }) {
                 <td className="px-4 py-2">
                   <OperationName tx={tx} />
                 </td>
-                <td className="px-4 py-2 text-right tabular-nums">{formatQuantity(tx.quantity)}</td>
+                <td className="px-4 py-2 text-right tabular-nums">{formatQuantity(tx.quantity, tx.market)}</td>
                 <td className="px-4 py-2 text-right tabular-nums">
                   {Number(tx.unit_price) > 0 ? formatMoney(tx.unit_price, tx.currency) : '—'}
                 </td>
@@ -649,7 +649,7 @@ function OperationName({ tx }: { tx: Transaction }) {
 // "30 × R$ 17,42"; provento lançado só pelo valor não tem quantidade.
 function quantityAndPrice(tx: Transaction): string {
   if (Number(tx.quantity) === 0) return ''
-  const quantity = formatQuantity(tx.quantity)
+  const quantity = formatQuantity(tx.quantity, tx.market)
   return Number(tx.unit_price) > 0
     ? `${quantity} × ${formatMoney(tx.unit_price, tx.currency)}`
     : quantity

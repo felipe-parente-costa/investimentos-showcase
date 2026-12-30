@@ -578,8 +578,21 @@ class UsdBrlMarketOut(BaseModel):
     stale: bool = False
 
 
+class CashOut(BaseModel):
+    """Money in the brokers' accounts; None where no balance is known."""
+
+    brl: Decimal | None = None
+    brl_as_of: date | None = None
+    usd: Decimal | None = None
+    usd_as_of: date | None = None
+
+
 class PortfolioOut(BaseModel):
+    # What is invested: the base of every return, weight and target.
     total_market_value_brl: Decimal
+    # Invested plus cash: the patrimony the overview shows.
+    net_worth_brl: Decimal
+    cash: CashOut
     day_change_brl: Decimal | None = None
     day_change_pct: Decimal | None = None
     income_ytd_brl: Decimal = Decimal("0")

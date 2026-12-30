@@ -269,7 +269,7 @@ export default function Lancamentos() {
               </span>
               <span className="shrink-0">
                 {Number(tx.quantity) !== 0 &&
-                  `${formatQuantity(tx.quantity)} × ${formatMoney(tx.unit_price, tx.currency)}`}
+                  `${formatQuantity(tx.quantity, tx.market)} × ${formatMoney(tx.unit_price, tx.currency)}`}
               </span>
             </div>
             {tx.source === 'manual' && (
@@ -371,7 +371,7 @@ export default function Lancamentos() {
                 </td>
                 {/* Provento em dólar chega só com o valor: sem quantidade nem preço. */}
                 <td className="px-4 py-2 text-right tabular-nums">
-                  {Number(tx.quantity) === 0 ? '—' : formatQuantity(tx.quantity)}
+                  {Number(tx.quantity) === 0 ? '—' : formatQuantity(tx.quantity, tx.market)}
                 </td>
                 <td className="px-4 py-2 text-right tabular-nums">
                   {Number(tx.unit_price) === 0 ? '—' : formatMoney(tx.unit_price, tx.currency)}

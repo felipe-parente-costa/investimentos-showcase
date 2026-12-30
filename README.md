@@ -21,7 +21,8 @@ relatório mensal e o backup rodam sozinhos.
 
 Ele responde, nesta ordem, às perguntas que um investidor faz:
 
-- **Quanto tenho, e quanto rendeu?** Patrimônio em reais, retorno pela TIR ao lado do
+- **Quanto tenho, e quanto rendeu?** Patrimônio em reais, com o caixa parado nas
+  corretoras somado e fora de toda conta de rentabilidade, retorno pela TIR ao lado do
   que os mesmos aportes teriam dado no CDI, e retorno real, descontado o IPCA.
 - **De onde veio o resultado?** O ganho separado em preço, vendas, proventos, dólar e
   custos, com as partes somando exatamente o total.

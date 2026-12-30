@@ -20,6 +20,7 @@ from app.schemas.portfolio import (
     DataHealthOut,
     AssetDetailOut,
     CapmOut,
+    CashOut,
     CapmSegmentOut,
     ContributionMonthOut,
     ContributionsOut,
@@ -72,6 +73,7 @@ from app.services.assets import get_asset_meta
 from app.services.asset_list import list_assets
 from app.services.attribution import PARTS, AttributionRow, Parts, build_attribution
 from app.services.benchmarks import build_performance
+from app.services.cash import cash_warnings, current_cash
 from app.services.capm import build_capm
 from app.services.correlation import build_correlation
 from app.services.fx import FxResult, get_usd_brl
@@ -331,7 +333,7 @@ def portfolio_health(db: Session, portfolio: PortfolioOut | None = None) -> Data
     return build_data_health(
         portfolio.warnings,
         stale,
-        ledger_freshness(db).warnings,
+        ledger_freshness(db).warnings + cash_warnings(db),
         backup_status().warnings,
     )
 
@@ -750,8 +752,20 @@ def get_portfolio(db: Session = Depends(get_db)) -> PortfolioOut:
 
     usd_segment_totals = _apply_usd_view(db, transactions, positions_out, warnings)
 
+    cash = current_cash(db)
+    cash_brl = cash.brl or ZERO
+    if cash.usd:
+        cash_brl += _to_brl(cash.usd, "USD", usd_rate, warnings, "Caixa em dólar") or ZERO
+
     return PortfolioOut(
         total_market_value_brl=_cents(total),
+        net_worth_brl=_cents(total + cash_brl),
+        cash=CashOut(
+            brl=_cents(cash.brl) if cash.brl is not None else None,
+            brl_as_of=cash.brl_as_of,
+            usd=_cents(cash.usd) if cash.usd is not None else None,
+            usd_as_of=cash.usd_as_of,
+        ),
         day_change_brl=_cents(total_day_change) if any_day_change else None,
         day_change_pct=(
             day_change_pct.quantize(Decimal("0.000001"))

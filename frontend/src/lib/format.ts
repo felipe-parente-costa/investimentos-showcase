@@ -17,6 +17,12 @@ const quantityFormatter = new Intl.NumberFormat('pt-BR', {
   maximumFractionDigits: 8,
 })
 
+// A fração dos EUA é calculada (valor pago ÷ preço, os dois em centavos):
+// da quarta casa em diante não há informação, só resto de divisão.
+const usQuantityFormatter = new Intl.NumberFormat('pt-BR', {
+  maximumFractionDigits: 4,
+})
+
 const percentFormatter = new Intl.NumberFormat('pt-BR', {
   style: 'percent',
   minimumFractionDigits: 1,
@@ -57,9 +63,9 @@ function currencySymbol(currency: string): string {
 }
 
 // Quantidade também é sensível: quantidade × cotação pública = valor.
-export function formatQuantity(value: string): string {
+export function formatQuantity(value: string, market?: Market): string {
   if (valuesHidden()) return MASK
-  return minus(quantityFormatter.format(Number(value)))
+  return minus((market === 'us' ? usQuantityFormatter : quantityFormatter).format(Number(value)))
 }
 
 // Rótulo de eixo de gráfico em dinheiro: com os valores ocultos o eixo fica

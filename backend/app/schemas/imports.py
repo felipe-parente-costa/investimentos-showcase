@@ -1,7 +1,7 @@
 from datetime import date, datetime
 from decimal import Decimal
 
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 
 class SkippedRowOut(BaseModel):
@@ -18,6 +18,16 @@ class ImportWarningOut(BaseModel):
     message: str
 
 
+class CashIn(BaseModel):
+    amount: Decimal = Field(ge=0, max_digits=14, decimal_places=2)
+
+
+class CashBalanceOut(BaseModel):
+    currency: str
+    amount: Decimal
+    as_of: date
+
+
 class ImportResultOut(BaseModel):
     imported: int
     duplicates: int
@@ -30,6 +40,8 @@ class ImportResultOut(BaseModel):
     # True when nothing was written: the upload ran the real import path
     # and everything it did was rolled back. Absent on a real import.
     preview: bool | None = None
+    # The account balance the file leads to (Avenue and XP statements).
+    cash: CashBalanceOut | None = None
 
 
 class SourceFreshnessOut(BaseModel):

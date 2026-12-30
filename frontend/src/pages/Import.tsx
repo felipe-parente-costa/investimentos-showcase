@@ -2,6 +2,7 @@ import { STATIC_DEMO } from '../api/staticDemo'
 import { useMemo, useRef, useState } from 'react'
 import {
   importFile,
+  saveCashBalance,
   syncBinanceApi,
   type ImportResult,
   type ImportSource,
@@ -9,6 +10,7 @@ import {
   type SkippedRow,
 } from '../api/client'
 import LedgerFreshnessCard from '../components/LedgerFreshnessCard'
+import { formatDate, formatMoney, normalizeDecimal } from '../lib/format'
 
 interface SourceDef {
   key: ImportSource
@@ -32,6 +34,16 @@ const SOURCES: SourceDef[] = [
       'completo traz as linhas de Empréstimo e Reembolso junto das ' +
       'operações, e a plataforma separa cada uma sozinha. Reimportar não ' +
       'duplica; exports mais novos estendem a linha do tempo.',
+  },
+  {
+    key: 'xp',
+    label: 'XP',
+    description: 'Extrato de conta (só o caixa)',
+    accept: '.xlsx',
+    extensions: ['.xlsx'],
+    help:
+      'Daqui sai só o saldo em caixa. Compras, vendas e proventos continuam ' +
+      'vindo do arquivo da B3.',
   },
   {
     key: 'avenue',
@@ -132,6 +144,7 @@ export default function Import({ onGoToDashboard }: Props) {
   }
 
   const [importsDone, setImportsDone] = useState(0)
+  const [typed, setTyped] = useState('')
 
   function chooseSource(key: ImportSource) {
     setSourceKey(key)
@@ -178,6 +191,26 @@ export default function Import({ onGoToDashboard }: Props) {
       setStatus('error')
     } finally {
       setRunning(null)
+    }
+  }
+
+  async function saveTyped() {
+    const amount = normalizeDecimal(typed)
+    if (amount == null || Number(amount) < 0) {
+      setError('Digite o saldo em reais, por exemplo 1.234,56.')
+      setStatus('error')
+      return
+    }
+    setStatus('loading')
+    setError(null)
+    try {
+      setResult(await saveCashBalance(Number(amount).toFixed(2)))
+      setTyped('')
+      setImportsDone((n) => n + 1)
+      setStatus('done')
+    } catch (exc) {
+      setError(exc instanceof Error ? exc.message : 'Falha ao gravar o saldo.')
+      setStatus('error')
     }
   }
 
@@ -273,6 +306,35 @@ export default function Import({ onGoToDashboard }: Props) {
         <div className="rounded-xl border border-slate-800 bg-slate-900 p-4 text-sm text-slate-300">
           {source.help}
         </div>
+      )}
+
+      {sourceKey === 'xp' && (
+        <form
+          onSubmit={(event) => {
+            event.preventDefault()
+            void saveTyped()
+          }}
+          className="flex flex-wrap items-center gap-3 rounded-xl border border-slate-800 bg-slate-900 p-4"
+        >
+          <label htmlFor="caixa" className="min-w-0 flex-1 text-sm font-medium">
+            Ou digite o saldo de hoje
+          </label>
+          <input
+            id="caixa"
+            inputMode="decimal"
+            value={typed}
+            onChange={(event) => setTyped(event.target.value)}
+            placeholder="R$ 0,00"
+            className="w-36 rounded-lg border border-slate-700 bg-slate-950 px-3 py-1.5 text-right text-sm tabular-nums"
+          />
+          <button
+            type="submit"
+            disabled={!typed.trim() || status === 'loading'}
+            className="rounded-lg bg-sky-600 px-3 py-1.5 text-sm font-medium text-inkbrass hover:bg-sky-500 disabled:opacity-50"
+          >
+            Gravar
+          </button>
+        </form>
       )}
 
       {sourceKey === 'binance' && (
@@ -394,6 +456,16 @@ export default function Import({ onGoToDashboard }: Props) {
               importação faria.
             </p>
           )}
+          {result.cash && (
+            <p className="text-sm text-slate-300">
+              {previewed ? 'O caixa ficaria em ' : 'Caixa: '}
+              <span className="font-semibold tabular-nums">
+                {formatMoney(result.cash.amount, result.cash.currency)}
+              </span>{' '}
+              <span className="text-slate-500">em {formatDate(result.cash.as_of)}</span>
+            </p>
+          )}
+          {sourceKey !== 'xp' && (
           <div className="grid grid-cols-2 gap-4 text-center sm:grid-cols-4">
             <div>
               <p className="text-2xl font-semibold tabular-nums text-green-400">
@@ -424,6 +496,7 @@ export default function Import({ onGoToDashboard }: Props) {
               <p className="text-xs text-slate-400">avisos</p>
             </div>
           </div>
+          )}
 
           {result.events_added != null && (
             <p className="border-t border-slate-800 pt-3 text-center text-sm text-slate-300">

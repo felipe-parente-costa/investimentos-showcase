@@ -334,7 +334,7 @@ function Cell({
         </>
       )
     case 'quantity':
-      return <>{formatQuantity(position.quantity)}</>
+      return <>{formatQuantity(position.quantity, position.market)}</>
     case 'average_price':
       return <>{formatMoney(position.average_price, position.currency)}</>
     case 'total_cost':
@@ -729,7 +729,7 @@ function NarrowDetail({
   const pnl = p.unrealized_pnl != null ? Number(p.unrealized_pnl) : null
   const total = withIncome(p)
   const weight = numberValue(p, 'weight', context)
-  let left = `${formatQuantity(p.quantity)}${weight != null ? ` · ${formatPercent(weight / 100)}` : ''}`
+  let left = `${formatQuantity(p.quantity, p.market)}${weight != null ? ` · ${formatPercent(weight / 100)}` : ''}`
   let value: number | null = pnl
   let right = pnl != null ? formatMoney(String(pnl), p.currency) : 'a custo'
   let ratio = overCost(p, pnl)
@@ -744,7 +744,7 @@ function NarrowDetail({
     right = `${formatMoney(p.income_12m, p.currency)} em 12m`
     ratio = null
   } else if (set === 'conferencia') {
-    left = `${formatQuantity(p.quantity)} × PM ${formatMoney(p.average_price, p.currency)}`
+    left = `${formatQuantity(p.quantity, p.market)} × PM ${formatMoney(p.average_price, p.currency)}`
   }
   return (
     <div className="mt-0.5 flex items-baseline justify-between gap-3 text-xs tabular-nums">

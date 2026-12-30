@@ -60,12 +60,20 @@ export default function SummaryCards({ portfolio, returns, allocation }: Props) 
   const lastYear = returns.find((w) => w.key === '12m') ?? null
   const month = returns.find((w) => w.key === 'month') ?? null
   const day = portfolio.day_change_brl
+  const { brl, usd } = portfolio.cash
+  const cash = [
+    ...(brl != null ? [formatMoney(brl)] : []),
+    ...(usd != null ? [formatMoney(usd, 'USD')] : []),
+  ]
 
   return (
     <div className="grid gap-4 lg:grid-cols-5">
       <section className={`${CARD} flex flex-col justify-center lg:col-span-2`}>
-        <h3 className="text-caption text-slate-400">Patrimônio total</h3>
-        <p className="mt-1 text-hero">{formatMoney(portfolio.total_market_value_brl)}</p>
+        <h3 className="text-caption text-slate-400">
+          Patrimônio total
+          <Info term="patrimonio" />
+        </h3>
+        <p className="mt-1 text-hero">{formatMoney(portfolio.net_worth_brl)}</p>
         {/* Neutra de propósito: um dia não é resultado. */}
         {day != null && (
           <p className="mt-2 text-sm tabular-nums text-slate-300">
@@ -74,6 +82,11 @@ export default function SummaryCards({ portfolio, returns, allocation }: Props) 
               ` (${formatSignedPercent(Number(portfolio.day_change_pct))})`}
             <span className="text-slate-500"> na última sessão</span>
             <Info term="ultimaSessao" />
+          </p>
+        )}
+        {cash.length > 0 && (
+          <p className="mt-2 text-sm font-medium tabular-nums text-sky-400">
+            Caixa {cash.join(' | ')}
           </p>
         )}
         <p className="mt-2 text-caption text-slate-500">

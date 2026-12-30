@@ -1,7 +1,7 @@
 """Parser for the Avenue account statement CSV export.
 
 Layout: UTF-8 with BOM, header "Data transação,Data liquidação,Descrição,
-Valor,Saldo". Dates are dd/mm/yyyy; the Valor/Saldo columns use dot
+Valor", plus "Saldo" in exports made before December 2026. Dates are dd/mm/yyyy; the Valor/Saldo columns use dot
 decimals (USD), while quantities and prices inside the Portuguese
 descriptions use comma decimals.
 
@@ -24,14 +24,19 @@ reversed to chronological order and deduplicated by the import hash.
 import csv
 import io
 import re
-from datetime import datetime
+from collections.abc import Iterator
+from dataclasses import dataclass
+from datetime import date, datetime
 from decimal import Decimal
 from typing import BinaryIO
 
 from app.models.enums import AssetClass, Operation
 from app.parsers.base import ParseError, ParseResult, ParsedTransaction, SkippedRow
 
-EXPECTED_HEADER = ["Data transação", "Data liquidação", "Descrição", "Valor", "Saldo"]
+EXPECTED_HEADER = ["Data transação", "Data liquidação", "Descrição", "Valor"]
+# The running balance was dropped from the export in December 2026; nothing
+# here ever read it.
+HEADERS = (EXPECTED_HEADER, [*EXPECTED_HEADER, "Saldo"])
 
 TICKER = r"([A-Z][A-Z0-9.]{0,9})"
 NUMBER = r"([\d.,]+)"
@@ -56,35 +61,55 @@ class AvenueParseError(ParseError):
     pass
 
 
-def parse_avenue_csv(file: BinaryIO | bytes) -> ParseResult:
-    if not isinstance(file, bytes):
-        file = file.read()
+@dataclass
+class CashLine:
+    date: date
+    settled: date
+    description: str
+    amount: Decimal
+
+
+def parse_avenue_cash(content: bytes) -> list[CashLine]:
+    """Every line of the statement: the account balance is their sum."""
+    return [line for _, line in _lines(content)]
+
+
+def _lines(content: bytes) -> Iterator[tuple[int, CashLine]]:
     try:
-        text = file.decode("utf-8-sig")
+        text = content.decode("utf-8-sig")
     except UnicodeDecodeError as exc:
         raise AvenueParseError("File is not UTF-8 text; expected the Avenue CSV") from exc
 
     reader = csv.reader(io.StringIO(text))
     header = next(reader, None)
-    if header is None or [h.strip() for h in header] != EXPECTED_HEADER:
+    if header is None or [h.strip() for h in header] not in HEADERS:
         raise AvenueParseError(
-            f"Unexpected header {header!r}; expected {EXPECTED_HEADER!r}. "
-            "Is this an Avenue account statement export?"
+            f"Colunas inesperadas: {', '.join(header or []) or 'arquivo vazio'}. "
+            f"O extrato da Avenue traz {', '.join(EXPECTED_HEADER)}."
         )
+    for row_number, row in enumerate(reader, start=2):
+        if not row or all(not cell.strip() for cell in row):
+            continue
+        yield row_number, CashLine(
+            date=datetime.strptime(row[0].strip(), "%d/%m/%Y").date(),
+            settled=datetime.strptime(row[1].strip(), "%d/%m/%Y").date(),
+            # Descriptions use a non-breaking space after "$" — not always.
+            description=row[2].replace("\xa0", " ").strip(),
+            amount=Decimal(row[3].strip()),
+        )
+
+
+def parse_avenue_csv(file: BinaryIO | bytes) -> ParseResult:
+    if not isinstance(file, bytes):
+        file = file.read()
 
     transactions: list[ParsedTransaction] = []
     skipped: list[SkippedRow] = []
     fees: list[tuple[int, str, Decimal, str]] = []  # row, ticker, amount, date key
 
-    for row_number, row in enumerate(reader, start=2):
-        if not row or all(not cell.strip() for cell in row):
-            continue
-        trade_date_raw, _, description, amount_raw, _ = row[:5]
-        # Descriptions use a non-breaking space after "$".
-        description = description.replace("\xa0", " ").strip()
+    for row_number, line in _lines(file):
+        trade_date, description, amount = line.date, line.description, line.amount
         key = description.lower()
-        trade_date = datetime.strptime(trade_date_raw.strip(), "%d/%m/%Y").date()
-        amount = Decimal(amount_raw.strip())
 
         if key in SKIP_DESCRIPTIONS:
             skipped.append(SkippedRow(row_number, description, SKIP_DESCRIPTIONS[key]))

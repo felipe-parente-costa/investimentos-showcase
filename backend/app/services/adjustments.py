@@ -24,6 +24,8 @@ MOVES = (Operation.transfer, Operation.custody_transfer)
 TRADES = (Operation.buy, Operation.sell)
 # The broker truncates the average price to cents; a +1/-1 pair reproduces it.
 ROUNDING_PAIR = "par de truncagem"
+# Avenue prints two decimals of a fractional trade (services/avenue_precision).
+EXACT_QUANTITY = "[quantidade-exata-avenue]"
 
 
 def is_correction_leg(tx: Transaction) -> bool:
@@ -34,7 +36,7 @@ def is_correction_leg(tx: Transaction) -> bool:
     if tx.source is not Source.manual or not notes.startswith("["):
         return False
     if tx.operation in TRADES and tx.quantity > 0:
-        return ROUNDING_PAIR in notes
+        return ROUNDING_PAIR in notes or notes.startswith(EXACT_QUANTITY)
     return True
 
 

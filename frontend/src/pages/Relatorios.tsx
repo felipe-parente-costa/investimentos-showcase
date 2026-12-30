@@ -83,7 +83,7 @@ function narrative(detail: SnapshotDetail, items: SnapshotSummary[]): string {
   const previous = idx > 0 ? items[idx - 1] : null
 
   if (!previous) {
-    return `${capitalized}: primeiro relatório registrado — patrimônio de ${formatMoney(detail.total_brl)}.`
+    return `${capitalized}: primeiro relatório registrado — patrimônio investido de ${formatMoney(detail.total_brl)}.`
   }
 
   const deltaBrl = Number(detail.total_brl) - Number(previous.total_brl)
@@ -102,7 +102,7 @@ function narrative(detail: SnapshotDetail, items: SnapshotSummary[]): string {
       ? ` Proventos recebidos: ${formatMoney(detail.income_month_brl)}.`
       : ''
 
-  return `${capitalized}: patrimônio ${direction}${deltaText} em relação a ${monthLabel(previous.year_month)}.${returnClause}${incomeClause}`
+  return `${capitalized}: patrimônio investido ${direction}${deltaText} em relação a ${monthLabel(previous.year_month)}.${returnClause}${incomeClause}`
 }
 
 function dictToSlices(
@@ -191,7 +191,7 @@ export default function Relatorios() {
       {items.length > 0 && (
         <>
           <div className="rounded-xl border border-slate-800 bg-slate-900 p-6">
-            <p className="mb-4 text-sm text-slate-400">Evolução do patrimônio (mês a mês)</p>
+            <p className="mb-4 text-sm text-slate-400">Evolução do patrimônio investido (mês a mês)</p>
             <div className="h-56">
               <ResponsiveContainer width="100%" height="100%">
                 <LineChart data={evolution} margin={{ top: 4, right: 8, bottom: 0, left: 8 }}>
@@ -213,7 +213,7 @@ export default function Relatorios() {
                     width={72}
                   />
                   <Tooltip
-                    formatter={(v) => [formatMoney(String(v)), 'Patrimônio']}
+                    formatter={(v) => [formatMoney(String(v)), 'Patrimônio investido']}
                     labelFormatter={(l) => monthLabel(String(l))}
                     cursor={{ stroke: 'var(--color-slate-700)' }}
                     contentStyle={{
@@ -262,7 +262,7 @@ export default function Relatorios() {
           <p className="text-sm text-slate-300">{narrative(detail, items)}</p>
 
           <div className="grid grid-cols-2 gap-4 lg:grid-cols-4">
-            <SummaryStat label="Patrimônio" value={formatMoney(detail.total_brl)} />
+            <SummaryStat label="Patrimônio investido" value={formatMoney(detail.total_brl)} />
             <SummaryStat
               label="Rentabilidade do mês"
               value={pct(detail.month_return_pct)}

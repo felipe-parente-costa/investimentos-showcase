@@ -40,16 +40,22 @@ export const GLOSSARY = {
     formula: '(1 + TIR) ÷ (1 + TIR dos mesmos aportes corrigidos pelo IPCA) − 1. É uma divisão, não uma subtração.',
     source: 'IPCA mensal do IBGE, pelo Banco Central. O mês ainda não divulgado repete o último.',
   },
+  patrimonio: {
+    title: 'Patrimônio total',
+    what: 'O que está investido mais o caixa parado nas corretoras. O caixa não entra em rentabilidade, risco nem metas, que medem só os investimentos.',
+    formula: 'Posições a preço de mercado + caixa em reais + caixa em dólar pela PTAX.',
+    source: 'Caixa: extratos das corretoras, na data da última importação, ou o saldo digitado.',
+  },
   ganho: {
     title: 'Ganho total',
-    what: 'Quanto o patrimônio está acima do que você pôs. Inclui valorização, vendas já feitas e proventos.',
-    formula: 'Patrimônio de hoje − (compras − vendas − proventos recebidos).',
+    what: 'Quanto os investimentos valem acima do que você pôs. Inclui valorização, vendas já feitas e proventos.',
+    formula: 'Valor investido hoje − (compras − vendas − proventos recebidos).',
     source: ENGINE,
   },
   mercadoNoMes: {
     title: 'Mercado no mês',
     what: 'Quanto o mercado somou ou tirou desde o fim do mês passado, sem os aportes. Proventos contam como ganho.',
-    formula: 'Patrimônio de hoje − patrimônio do fim do mês anterior − aportes líquidos. A taxa divide pelo dinheiro em média investido (Dietz modificado).',
+    formula: 'Valor investido hoje − valor no fim do mês anterior − aportes líquidos. A taxa divide pelo dinheiro em média investido (Dietz modificado).',
     source: ENGINE,
   },
   ultimaSessao: {

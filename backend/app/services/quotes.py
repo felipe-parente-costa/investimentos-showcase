@@ -422,6 +422,12 @@ def get_previous_close(db: Session, ticker: str, before: date) -> Decimal | None
     return row
 
 
+# The session comes before the clock: a restart in the evening downloads
+# yesterday's COTAHIST again (the prune had dropped the morning's row), and by
+# fetched_at alone it hid the 15:00 price of today's own session.
+NEWEST_INTRADAY = (Quote.date.desc(), Quote.fetched_at.desc(), Quote.id.desc())
+
+
 def _latest_cached(db: Session, ticker: str) -> Quote | None:
     """Row the current-price path serves. kind='intraday' rows (spot
     snapshots: cotahist/brapi/binance/yfinance fast_info/tesouro) win over
@@ -431,8 +437,8 @@ def _latest_cached(db: Session, ticker: str) -> Quote | None:
     a stale-flagged D-1 value (or trample the 15:00 brapi intraday with it).
     A close row with a strictly NEWER session still wins — it is genuinely
     newer information, e.g. the spot feed has been dead for days. Ties
-    between intraday rows keep the existing fetched_at order (cotahist 06:00
-    vs brapi 15:00 precedence unchanged). The long series (TWR/correlation)
+    between intraday rows of one session go to the newest fetched_at (the
+    official close, landing at 06:00, replaces the 15:00 brapi price). The long series (TWR/correlation)
     reads kind='close' through its own queries and is untouched here.
 
     The id breaks a tie in fetched_at, so this row and the one
@@ -440,7 +446,7 @@ def _latest_cached(db: Session, ticker: str) -> Quote | None:
     intraday = db.execute(
         select(Quote)
         .where(Quote.ticker == ticker, Quote.kind == "intraday")
-        .order_by(Quote.fetched_at.desc(), Quote.id.desc())
+        .order_by(*NEWEST_INTRADAY)
         .limit(1)
     ).scalar_one_or_none()
     close = db.execute(
@@ -472,7 +478,7 @@ def prune_intraday_snapshots(db: Session) -> tuple[int, int]:
         select(
             Quote.id,
             func.row_number()
-            .over(partition_by=Quote.ticker, order_by=(Quote.fetched_at.desc(), Quote.id.desc()))
+            .over(partition_by=Quote.ticker, order_by=NEWEST_INTRADAY)
             .label("rank"),
         )
         .where(Quote.kind == "intraday")

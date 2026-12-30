@@ -277,12 +277,12 @@ export default function Segmento({ segment }: Props) {
             <div className="rounded-xl border border-slate-800 bg-slate-900 p-5">
               <p className="text-xs text-slate-400">Peso no patrimônio</p>
               <p className="mt-1 text-2xl font-semibold tabular-nums">
-                {summary?.weight_pct != null
-                  ? formatPercent(Number(summary.weight_pct))
+                {summary != null && Number(portfolio.net_worth_brl) > 0
+                  ? formatPercent(Number(summary.total_brl) / Number(portfolio.net_worth_brl))
                   : '—'}
               </p>
               <p className="mt-1 text-xs text-slate-500">
-                de {formatMoney(portfolio.total_market_value_brl)}
+                de {formatMoney(portfolio.net_worth_brl)}
               </p>
             </div>
           </div>
@@ -319,7 +319,7 @@ export default function Segmento({ segment }: Props) {
           <AllocationBars
             views={views}
             currency={sectionCurrency}
-            portfolioTotal={isUsd ? undefined : Number(portfolio.total_market_value_brl)}
+            portfolioTotal={isUsd ? undefined : Number(portfolio.net_worth_brl)}
           />
           <div className="flex flex-wrap items-center justify-between gap-3">
             <h3 className="text-section">Evolução</h3>

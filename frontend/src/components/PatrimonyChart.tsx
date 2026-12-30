@@ -76,7 +76,7 @@ export default function PatrimonyChart({ period }: { period: Period }) {
         <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-caption text-slate-400">
           <span className="flex items-center gap-1.5">
             <span className="inline-block h-0.5 w-4" style={{ backgroundColor: SECTION_COLORS.total }} />
-            Patrimônio
+            Patrimônio investido
           </span>
           <span
             className="flex items-center gap-1.5"
@@ -130,7 +130,7 @@ export default function PatrimonyChart({ period }: { period: Period }) {
               <Tooltip
                 formatter={(value, name) => [
                   formatMoney(String(value)),
-                  name === 'contributed' ? 'Total aportado' : 'Patrimônio',
+                  name === 'contributed' ? 'Total aportado' : 'Patrimônio investido',
                 ]}
                 labelFormatter={(label) => tooltipDate(String(label))}
                 contentStyle={{

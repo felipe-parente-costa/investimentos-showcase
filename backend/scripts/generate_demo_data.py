@@ -311,6 +311,26 @@ DEMO_DRIFT_PP = "4"  # alert when a segment drifts 4 points from its target
 DEMO_PRICE_RULES = (("V", "above", "1.10"), ("RENT3", "below", "1.05"))
 
 
+DEMO_CASH_BRL = "4820.50"
+DEMO_CASH_USD = "735.40"
+
+
+def seed_cash(client) -> None:
+    """Made-up balances: the BRL one typed, the USD one from a one-line
+    account statement, the two ways the app takes them."""
+    day = f"{date.today():%d/%m/%Y}"
+    statement = (
+        "Data transação,Data liquidação,Descrição,Valor\n"
+        f"{day},{day},Câmbio de real para dólar,{DEMO_CASH_USD}\n"
+    )
+    for resp in (
+        client.put("/imports/cash", json={"amount": DEMO_CASH_BRL}),
+        client.post("/imports/avenue", files={"file": ("demo.csv", statement.encode())}),
+    ):
+        if resp.status_code >= 400:
+            raise SystemExit(f"cash -> {resp.status_code}: {resp.text[:200]}")
+
+
 def seed_planning(client) -> None:
     """Load the planning layer through the API (any client with httpx's
     get/put/post: an httpx.Client against a demo backend, or FastAPI's
@@ -391,6 +411,7 @@ def main() -> None:
             else:
                 print(f"  FAILED {resp.status_code}: {t['date']} {t['ticker']} "
                       f"{t['operation']} -> {resp.text[:200]}")
+        seed_cash(client)
         seed_planning(client)
     print(f"loaded {ok}/{len(txs)} transactions into {args.api_url}")
 

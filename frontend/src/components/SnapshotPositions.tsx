@@ -114,7 +114,7 @@ export default function SnapshotPositions({
                         </td>
                       )}
                       <td className="hidden px-4 py-2 text-right sm:table-cell">
-                        {formatQuantity(p.quantity)}
+                        {formatQuantity(p.quantity, p.market)}
                       </td>
                       <td className="hidden px-4 py-2 text-right md:table-cell">
                         {formatMoney(p.average_price, p.currency)}

@@ -49,7 +49,7 @@ interface MoneyColumn {
 }
 
 const MONEY: MoneyColumn[] = [
-  { label: 'Patrimônio no fim', cell: (r) => reais(r.end_value_brl) },
+  { label: 'Investido no fim', cell: (r) => reais(r.end_value_brl) },
   { label: 'Aportes líquidos', cell: (r) => reais(r.net_contributions_brl) },
   {
     label: 'Ganho',
